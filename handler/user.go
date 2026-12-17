@@ -26,8 +26,8 @@ func (h *UserHandler) Register(c *gin.Context) {
 	user, err := h.users.Register(
 		c.Request.Context(),
 		req.Email,
-		req.Nickname,
 		req.Password,
+		req.Nickname,
 	)
 	if err != nil {
 		//c.JSON不会自动结束函数
@@ -38,7 +38,7 @@ func (h *UserHandler) Register(c *gin.Context) {
 	}
 	c.JSON(http.StatusCreated, RegisterResponse{
 		ID:       user.ID,
-		Nickname: user.Nickname,
 		Email:    user.Email,
+		Nickname: user.Nickname,
 	})
 }
