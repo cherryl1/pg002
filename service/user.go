@@ -18,11 +18,21 @@ func NewUserService(users *repository.UserRepo) *UserService {
 func (s *UserService) Register(ctx context.Context, email, password, nickname string) (*model.User, error) {
 	//检查邮箱是否注册
 	//...
+	/*
+			 _, err := s.users.FindByEmail(ctx, email)
+
+		    if err == nil {
+		        return nil, ErrEmailExists
+		    }
+
+		    if !errors.Is(err, gorm.ErrRecordNotFound) {
+		        return nil, err
+		    }
+	*/
 	//错误处理
 	//...
 	//...
 	//密码的哈希
-	//...
 	hash, err := bcrypt.GenerateFromPassword(
 		[]byte(password),
 		bcrypt.DefaultCost,
