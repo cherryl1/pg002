@@ -14,12 +14,24 @@ func NewUserRepo(db *gorm.DB) *UserRepo {
 	return &UserRepo{db: db}
 }
 
-// TODO: 实现按邮箱查询和创建用户的方法。用 context.Context 传递请求上下文。
+func (r *UserRepo) FindByEmail(ctx context.Context, email string) (model.User, error) {
+	return gorm.G[model.User](r.db).Where("email = ?", email).First(ctx)
+}
 
-func (r *UserRepo) Create(ctx context.Context, user *model.User) error {
-	err := gorm.G[model.User](r.db).Create(ctx, user)
-	if err != nil {
-		return fmt.Errorf("failed to create user:%w", err)
-	}
-	return nil
+func (r *UserRepo) CreateWithBook(ctx context.Context, user *model.User, name string) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(user).Error; err != nil {
+			return fmt.Errorf("create user: %w", err)
+		}
+		// 第一次插入后 GORM 会回填 user.ID。两次写入必须共用 tx。
+		book := model.Book{UserID: user.ID, Name: name}
+		if err := tx.Create(&book).Error; err != nil {
+			return fmt.Errorf("create book: %w", err)
+		}
+		return nil
+	})
+}
+
+func (r *UserRepo) CreateSession(ctx context.Context, session *model.Session) error {
+	return gorm.G[model.Session](r.db).Create(ctx, session)
 }
