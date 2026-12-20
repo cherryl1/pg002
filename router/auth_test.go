@@ -37,7 +37,8 @@ func TestAuth(t *testing.T) {
 		t.Fatal(err)
 	}
 	repo := repository.NewUserRepo(db)
-	r := router.New(handler.NewUserHandler(service.NewUserService(repo)))
+	r := router.New(handler.NewUserHandler(service.NewUserService(repo)), service.NewUserService(repo))
+
 	email := strings.ToLower(rand.Text()) + "@example.com"
 	post := func(path, password string, want int) *httptest.ResponseRecorder {
 		t.Helper()

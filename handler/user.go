@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"pg002/dto"
+	"pg002/model"
 	"pg002/service"
 
 	"github.com/gin-gonic/gin"
@@ -62,5 +63,25 @@ func (h *UserHandler) Login(c *gin.Context) {
 		return
 	}
 	http.SetCookie(c.Writer, &http.Cookie{Name: "session", Value: token, Path: "/api/v1", MaxAge: int(service.SessionLifetime.Seconds()), HttpOnly: true, Secure: c.Request.TLS != nil, SameSite: http.SameSiteLaxMode})
+	c.JSON(http.StatusOK, UserResponse{ID: user.ID, Email: user.Email, Nickname: user.Nickname})
+}
+
+// 获取当前登录用户信息
+func (h *UserHandler) Me(c *gin.Context) {
+	me, exists := c.Get("user")
+	if !exists {
+		c.JSON(http.StatusUnauthorized, dto.ErrorResponse{Message: "请先登录"})
+		return
+	}
+	//Go类型断言
+	user, ok := me.(*model.User)
+	if !ok {
+		c.JSON(http.StatusInternalServerError, dto.ErrorResponse{Message: "服务器错误"})
+		return
+	}
+	if user == nil {
+		c.JSON(http.StatusUnauthorized, dto.ErrorResponse{Message: "请先登录"})
+		return
+	}
 	c.JSON(http.StatusOK, UserResponse{ID: user.ID, Email: user.Email, Nickname: user.Nickname})
 }

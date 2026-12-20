@@ -34,5 +34,5 @@ func run() error {
 	userRepo := repository.NewUserRepo(db)
 	userService := service.NewUserService(userRepo)
 	userHandler := handler.NewUserHandler(userService)
-	return router.New(userHandler).Run(cfg.Addr)
+	return router.New(userHandler, userService).Run(cfg.Addr)
 }
