@@ -36,3 +36,5 @@ func run() error {
 	userHandler := handler.NewUserHandler(userService)
 	return router.New(userHandler, userService).Run(cfg.Addr)
 }
+
+//export MYSQL_DSN='pg002:2002@tcp(127.0.0.1:3306)/pg002?charset=utf8mb4&parseTime=True&loc=Local'
