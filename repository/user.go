@@ -35,3 +35,6 @@ func (r *UserRepo) CreateWithBook(ctx context.Context, user *model.User, name st
 func (r *UserRepo) CreateSession(ctx context.Context, session *model.Session) error {
 	return gorm.G[model.Session](r.db).Create(ctx, session)
 }
+func (r *UserRepo) FindSessionByTokenHash(ctx context.Context, tokenHash string) (model.Session, error) {
+	return gorm.G[model.Session](r.db).Preload("User", nil).Where("token_hash=?", tokenHash).First(ctx)
+}

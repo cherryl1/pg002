@@ -24,6 +24,7 @@ func NewUserService(users *repository.UserRepo) *UserService {
 var (
 	ErrEmailExists        = errors.New("邮箱已注册")
 	ErrInvalidCredentials = errors.New("邮箱或密码错误")
+	ErrInvalidSession     = errors.New("无效的会话")
 )
 
 const SessionLifetime = 24 * time.Hour
@@ -74,4 +75,22 @@ func (s *UserService) Login(ctx context.Context, email, password string) (*model
 		return nil, "", err
 	}
 	return &user, token, nil
+}
+func (s *UserService) Authenticate(ctx context.Context, token string) (*model.User, error) {
+	digest := sha256.Sum256([]byte(token))
+	session, err := s.users.FindSessionByTokenHash(ctx, hex.EncodeToString(digest[:]))
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, ErrInvalidSession
+	}
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC()
+	if !now.Before(session.ExpiresAt) {
+		return nil, ErrInvalidSession
+	}
+	if session.User.ID == 0 || session.User.Disabled {
+		return nil, ErrInvalidSession
+	}
+	return &session.User, nil
 }
