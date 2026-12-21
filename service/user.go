@@ -29,6 +29,11 @@ var (
 
 const SessionLifetime = 24 * time.Hour
 
+func hashToken(token string) string {
+	digest := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(digest[:])
+}
+
 func (s *UserService) Register(ctx context.Context, email, password, nickname string) (*model.User, error) {
 	email = strings.ToLower(email)
 	_, err := s.users.FindByEmail(ctx, email)
@@ -69,16 +74,19 @@ func (s *UserService) Login(ctx context.Context, email, password string) (*model
 
 	// 原始令牌只发给客户端，数据库只保存摘要。
 	token := rand.Text()
-	digest := sha256.Sum256([]byte(token))
-	session := &model.Session{TokenHash: hex.EncodeToString(digest[:]), UserID: user.ID, ExpiresAt: time.Now().Add(SessionLifetime)}
-	if err := s.users.CreateSession(ctx, session); err != nil {
+	session := &model.Session{TokenHash: hashToken(token), UserID: user.ID, ExpiresAt: time.Now().Add(SessionLifetime)}
+	err = s.users.CreateSession(ctx, session, user.PasswordHash)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, "", ErrInvalidCredentials
+	}
+	if err != nil {
 		return nil, "", err
 	}
 	return &user, token, nil
 }
+
 func (s *UserService) Authenticate(ctx context.Context, token string) (*model.User, error) {
-	digest := sha256.Sum256([]byte(token))
-	session, err := s.users.FindSessionByTokenHash(ctx, hex.EncodeToString(digest[:]))
+	session, err := s.users.FindSessionByTokenHash(ctx, hashToken(token))
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, ErrInvalidSession
 	}
@@ -93,4 +101,24 @@ func (s *UserService) Authenticate(ctx context.Context, token string) (*model.Us
 		return nil, ErrInvalidSession
 	}
 	return &session.User, nil
+}
+
+func (s *UserService) Logout(ctx context.Context, token string) error {
+	return s.users.DeleteSessionByTokenHash(ctx, hashToken(token))
+}
+
+func (s *UserService) ChangePassword(ctx context.Context, user *model.User, oldPassword, newPassword string) error {
+	if len(oldPassword) > 72 || bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(oldPassword)) != nil {
+		return ErrInvalidCredentials
+	}
+	// 先完成耗时的 bcrypt 计算，再开始数据库事务。
+	hash, err := bcrypt.GenerateFromPassword([]byte(newPassword), bcrypt.DefaultCost)
+	if err != nil {
+		return err
+	}
+	err = s.users.UpdatePasswordAndRevokeSessions(ctx, user.ID, user.PasswordHash, string(hash))
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return ErrInvalidCredentials
+	}
+	return err
 }

@@ -6,6 +6,7 @@ import (
 	"pg002/model"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type UserRepo struct{ db *gorm.DB }
@@ -32,9 +33,43 @@ func (r *UserRepo) CreateWithBook(ctx context.Context, user *model.User, name st
 	})
 }
 
-func (r *UserRepo) CreateSession(ctx context.Context, session *model.Session) error {
-	return gorm.G[model.Session](r.db).Create(ctx, session)
+func (r *UserRepo) CreateSession(ctx context.Context, session *model.Session, verifiedHash string) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// 登录校验期间可能刚好改密。锁住同一行再确认，防止旧密码在改密后创建新会话。
+		var user model.User
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Select("password_hash", "disabled").First(&user, session.UserID).Error
+		if err != nil {
+			return err
+		}
+		if user.Disabled || user.PasswordHash != verifiedHash {
+			return gorm.ErrRecordNotFound
+		}
+		return tx.Create(session).Error
+	})
 }
+
 func (r *UserRepo) FindSessionByTokenHash(ctx context.Context, tokenHash string) (model.Session, error) {
 	return gorm.G[model.Session](r.db).Preload("User", nil).Where("token_hash=?", tokenHash).First(ctx)
+}
+
+func (r *UserRepo) DeleteSessionByTokenHash(ctx context.Context, tokenHash string) error {
+	_, err := gorm.G[model.Session](r.db).Where("token_hash = ?", tokenHash).Delete(ctx)
+	return err
+}
+
+func (r *UserRepo) UpdatePasswordAndRevokeSessions(ctx context.Context, userID uint, oldHash, newHash string) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// 如果另一条请求已改密，旧的校验结果不能覆盖新密码。
+		result := tx.Model(&model.User{}).
+			Where("id = ? AND password_hash = ?", userID, oldHash).
+			Update("password_hash", newHash)
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected == 0 {
+			return gorm.ErrRecordNotFound
+		}
+		return tx.Where("user_id = ?", userID).Delete(&model.Session{}).Error
+	})
 }

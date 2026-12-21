@@ -3,8 +3,10 @@ package router_test
 import (
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
@@ -22,8 +24,44 @@ import (
 	"gorm.io/gorm"
 )
 
+func authRequest(t *testing.T, r http.Handler, method, path string, cookie *http.Cookie, want int) *httptest.ResponseRecorder {
+	t.Helper()
+	return requestJSON(t, r, method, path, cookie, "", want)
+}
+
+func requestJSON(t *testing.T, r http.Handler, method, path string, cookie *http.Cookie, body string, want int) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(method, "/api/v1/"+path, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	if cookie != nil {
+		req.AddCookie(cookie)
+	}
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != want {
+		t.Fatalf("%s %s: got %d, want %d", method, path, w.Code, want)
+	}
+	return w
+}
+
+func TestUnauthenticated(t *testing.T) {
+	// 没有令牌的请求应在中间件返回，不需要连接数据库。
+	users := service.NewUserService(nil)
+	r := router.New(handler.NewUserHandler(users), users, handler.NewBookHandler(nil))
+	for _, cookie := range []*http.Cookie{nil, {Name: "session", Value: ""}} {
+		authRequest(t, r, "GET", "me", cookie, 401)
+		authRequest(t, r, "POST", "logout", cookie, 401)
+		authRequest(t, r, "PUT", "password", cookie, 401)
+		authRequest(t, r, "POST", "books", cookie, 401)
+		authRequest(t, r, "GET", "books", cookie, 401)
+		authRequest(t, r, "PATCH", "books/3", cookie, 401)
+		authRequest(t, r, "DELETE", "books/3", cookie, 401)
+	}
+}
+
 // PG002_TEST_DSN 应指向独立的 MySQL 测试库。测试会迁移表并写入随机账号。
-func TestAuth(t *testing.T) {
+func newTestRouter(t *testing.T) (http.Handler, *gorm.DB) {
+	t.Helper()
 	dsn := os.Getenv("PG002_TEST_DSN")
 	if dsn == "" {
 		t.Skip("请设置 PG002_TEST_DSN")
@@ -32,21 +70,27 @@ func TestAuth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer database.Close(db)
+	t.Cleanup(func() { database.Close(db) })
 	if err := database.Migrate(db); err != nil {
 		t.Fatal(err)
 	}
 	repo := repository.NewUserRepo(db)
-	r := router.New(handler.NewUserHandler(service.NewUserService(repo)), service.NewUserService(repo))
+	users := service.NewUserService(repo)
+	bookService := service.NewBookService(repository.NewBookRepo(db))
+	r := router.New(handler.NewUserHandler(users), users, handler.NewBookHandler(bookService))
+	return r, db
+}
 
+func TestAuth(t *testing.T) {
+	r, db := newTestRouter(t)
+	repo := repository.NewUserRepo(db)
 	email := strings.ToLower(rand.Text()) + "@example.com"
 	post := func(path, password string, want int) *httptest.ResponseRecorder {
 		t.Helper()
 		body := fmt.Sprintf(`{"email":%q,"password":%q,"nickname":"小明"}`, email, password)
-		w := httptest.NewRecorder()
-		r.ServeHTTP(w, httptest.NewRequest("POST", "/api/v1/"+path, strings.NewReader(body)))
-		if w.Code != want || strings.Contains(w.Body.String(), password) || strings.Contains(w.Body.String(), "$2a$") {
-			t.Fatalf("%s: status %d, expected %d or unexpected credential leak", path, w.Code, want)
+		w := requestJSON(t, r, "POST", path, nil, body, want)
+		if strings.Contains(w.Body.String(), password) || strings.Contains(w.Body.String(), "$2a$") {
+			t.Fatalf("%s: unexpected credential leak", path)
 		}
 		return w
 	}
@@ -64,15 +108,76 @@ func TestAuth(t *testing.T) {
 		t.Fatal("默认账本异常", err)
 	}
 	post("login", "wrong-password", 401)
-	cookies := post("login", password, 200).Result().Cookies()
-	if len(cookies) != 1 || !cookies[0].HttpOnly || cookies[0].Name != "session" {
-		t.Fatal("缺少会话 Cookie")
+	login := func() *http.Cookie {
+		t.Helper()
+		cookies := post("login", password, 200).Result().Cookies()
+		if len(cookies) != 1 || !cookies[0].HttpOnly || cookies[0].Name != "session" || cookies[0].Value == "" || cookies[0].Path != "/api/v1" {
+			t.Fatal("会话 Cookie 异常")
+		}
+		return cookies[0]
 	}
-	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(cookies[0].Value)))
+	pc := login()
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(pc.Value)))
 	var session model.Session
 	if err := db.Where("token_hash = ? AND user_id = ?", digest, user.ID).First(&session).Error; err != nil || !session.ExpiresAt.After(time.Now()) {
 		t.Fatal("会话异常", err)
 	}
+
+	authRequest(t, r, "GET", "me", &http.Cookie{Name: "session", Value: rand.Text()}, 401)
+	me := authRequest(t, r, "GET", "me", pc, 200)
+	var current handler.UserResponse
+	if err := json.Unmarshal(me.Body.Bytes(), &current); err != nil || current.ID != user.ID || current.Email != email || current.Nickname != user.Nickname {
+		t.Fatal("当前用户信息异常", err)
+	}
+
+	// 保留原 Cookie，单独验证服务器已撤销电脑会话，手机会话仍有效。
+	phone := login()
+	logout := authRequest(t, r, "POST", "logout", pc, 204)
+	cleared := logout.Result().Cookies()
+	if len(cleared) != 1 || cleared[0].Name != pc.Name || cleared[0].Path != pc.Path || cleared[0].MaxAge >= 0 {
+		t.Fatal("未清除登录时设置的 Cookie")
+	}
+	authRequest(t, r, "GET", "me", pc, 401)
+	authRequest(t, r, "GET", "me", phone, 200)
+
+	phoneDigest := fmt.Sprintf("%x", sha256.Sum256([]byte(phone.Value)))
+	if err := db.Model(&model.Session{}).Where("token_hash = ?", phoneDigest).Update("expires_at", time.Now().Add(-time.Hour)).Error; err != nil {
+		t.Fatal(err)
+	}
+	authRequest(t, r, "GET", "me", phone, 401)
+
+	pc, phone = login(), login()
+	const newPassword = "new-password"
+	change := func(old string, want int) {
+		t.Helper()
+		body := fmt.Sprintf(`{"old_password":%q,"new_password":%q}`, old, newPassword)
+		requestJSON(t, r, "PUT", "password", pc, body, want)
+	}
+	change("wrong-password", 400)
+	authRequest(t, r, "GET", "me", pc, 200)
+
+	// 故意让第二条 SQL 失败，验证第一条 UPDATE 也回滚了。
+	if err := db.Callback().Delete().Before("gorm:delete").Register("test:fail_revoke", func(tx *gorm.DB) {
+		if tx.Statement.Table == "sessions" {
+			tx.AddError(errors.New("模拟会话删除失败"))
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	change(password, 500)
+	if err := db.Callback().Delete().Remove("test:fail_revoke"); err != nil {
+		t.Fatal(err)
+	}
+	after, err := repo.FindByEmail(t.Context(), email)
+	if err != nil || after.PasswordHash != user.PasswordHash {
+		t.Fatal("密码没有回滚", err)
+	}
+	authRequest(t, r, "GET", "me", phone, 200)
+	change(password, 204)
+	authRequest(t, r, "GET", "me", pc, 401)
+	authRequest(t, r, "GET", "me", phone, 401)
+	post("login", password, 401)
+	post("login", newPassword, 200)
 
 	// 仅在当前测试连接上模拟账本写入失败。
 	if err := db.Callback().Create().Before("gorm:create").Register("test:fail_book", func(tx *gorm.DB) {

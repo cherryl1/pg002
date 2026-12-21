@@ -10,7 +10,7 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-func New(userHandler *handler.UserHandler, userService *service.UserService) *gin.Engine {
+func New(userHandler *handler.UserHandler, userService *service.UserService, bookHandler *handler.BookHandler) *gin.Engine {
 	r := gin.Default()
 	r.GET("/healthz", func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"status": "ok"})
@@ -23,7 +23,12 @@ func New(userHandler *handler.UserHandler, userService *service.UserService) *gi
 		protected.Use(middleware.Auth(userService))
 		{
 			protected.GET("/me", userHandler.Me)
-			//protected.POST("/logout", userHandler.Logout)
+			protected.POST("/logout", userHandler.Logout)
+			protected.PUT("/password", userHandler.ChangePassword)
+			protected.POST("/books", bookHandler.Create)
+			protected.GET("/books", bookHandler.List)
+			protected.PATCH("/books/:id", bookHandler.Rename)
+			protected.DELETE("/books/:id", bookHandler.Delete)
 		}
 	}
 	return r
