@@ -37,3 +37,5 @@ func run() error {
 	bookService := service.NewBookService(repository.NewBookRepo(db))
 	return router.New(userHandler, userService, handler.NewBookHandler(bookService)).Run(cfg.Addr)
 }
+
+//export MYSQL_DSN='pg002:2002@tcp(127.0.0.1:3306)/pg002?charset=utf8mb4&parseTime=True&loc=Local'
