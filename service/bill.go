@@ -1,3 +1,181 @@
 package service
 
-// TODO: 按 README 的练习顺序自行实现 bill 模块。
+import (
+	"context"
+	"errors"
+	"time"
+
+	"pg002/model"
+
+	"gorm.io/gorm"
+)
+
+type BillRepository interface {
+	Create(ctx context.Context, bill *model.Bill) error
+	ListByBookID(ctx context.Context, userID, bookID uint) ([]model.Bill, error)
+	Update(ctx context.Context, userID uint, bill *model.Bill) (int64, error)
+	BillExistsForUser(ctx context.Context, userID, billID uint) (bool, error)
+	Delete(ctx context.Context, userID, billID uint) error
+}
+
+type BillCategoryRepository interface {
+	FindForUser(ctx context.Context, userID, categoryID uint) (model.Category, error)
+}
+
+type BillBookRepository interface {
+	ExistsForUser(ctx context.Context, userID, bookID uint) (bool, error)
+}
+
+type BillService struct {
+	bills      BillRepository
+	books      BillBookRepository
+	categories BillCategoryRepository
+}
+
+func NewBillService(
+	bills BillRepository,
+	books BillBookRepository,
+	categories BillCategoryRepository,
+) *BillService {
+	return &BillService{
+		bills:      bills,
+		books:      books,
+		categories: categories,
+	}
+}
+
+var (
+	ErrInvalidAmount        = errors.New("金额必须大于0")
+	ErrInvalidBillType      = errors.New("收支类型错误")
+	ErrInvalidDate          = errors.New("日期格式错误")
+	ErrCategoryNotFound     = errors.New("分类不存在")
+	ErrCategoryTypeMismatch = errors.New("分类与收支类型不一致")
+	ErrBillNotFound         = errors.New("账单不存在")
+)
+
+type BillInput struct {
+	BookID     uint
+	CategoryID uint
+	Type       int
+	Amount     int64
+	Date       string
+	Remark     string
+}
+
+// prepareBill 校验目标账本和分类，只构造允许用户填写的字段。
+func (s *BillService) prepareBill(
+	ctx context.Context,
+	userID uint,
+	input BillInput,
+) (*model.Bill, error) {
+	// 1. 校验金额
+	if input.Amount <= 0 {
+		return nil, ErrInvalidAmount
+	}
+	// 2. 校验收支类型
+	if input.Type != 1 && input.Type != 2 {
+		return nil, ErrInvalidBillType
+	}
+	// 3. 校验日期
+	_, err := time.Parse("2006-01-02", input.Date)
+	if err != nil {
+		return nil, ErrInvalidDate
+	}
+	// 4. 校验账本归属
+	bookExists, err := s.books.ExistsForUser(ctx, userID, input.BookID)
+	if err != nil {
+		return nil, err
+	}
+	if !bookExists {
+		return nil, ErrBookNotFound
+	}
+	// 5. 查询分类并校验权限
+	if input.CategoryID == 0 {
+		return nil, ErrCategoryNotFound
+	}
+	category, err := s.categories.FindForUser(ctx, userID, input.CategoryID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, ErrCategoryNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	// 6. 校验分类和收支类型是否一致
+	if category.Type != input.Type {
+		return nil, ErrCategoryTypeMismatch
+	}
+	return &model.Bill{
+		BookID:     input.BookID,
+		CategoryID: input.CategoryID,
+		Type:       input.Type,
+		Amount:     input.Amount,
+		Date:       input.Date,
+		Remark:     input.Remark,
+	}, nil
+}
+
+func (s *BillService) Create(ctx context.Context, userID uint, input BillInput) (*model.Bill, error) {
+	bill, err := s.prepareBill(ctx, userID, input)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.bills.Create(ctx, bill); err != nil {
+		return nil, err
+	}
+	return bill, nil
+}
+
+func (s *BillService) Update(ctx context.Context, userID, billID uint, input BillInput) error {
+	bill, err := s.prepareBill(ctx, userID, input)
+	if err != nil {
+		return err
+	}
+	bill.ID = billID
+	rows, err := s.bills.Update(ctx, userID, bill)
+	if err != nil {
+		return err
+	}
+	if rows > 0 {
+		return nil
+	}
+	// 同样的内容重复提交时 MySQL 可能返回 0，仅此时再查一次原账单归属。
+	exists, err := s.bills.BillExistsForUser(ctx, userID, billID)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return ErrBillNotFound
+	}
+	return nil
+}
+
+func (s *BillService) List(
+	ctx context.Context,
+	userID, bookID uint,
+) ([]model.Bill, error) {
+	bills, err := s.bills.ListByBookID(ctx, userID, bookID)
+	if err != nil {
+		return nil, err
+	}
+	if len(bills) > 0 {
+		return bills, nil
+	}
+
+	// JOIN 没有匹配行时，需区分自己的空账本和不可访问的账本。
+	bookExists, err := s.books.ExistsForUser(ctx, userID, bookID)
+	if err != nil {
+		return nil, err
+	}
+	if !bookExists {
+		return nil, ErrBookNotFound
+	}
+	return []model.Bill{}, nil
+}
+
+func (s *BillService) Delete(ctx context.Context, userID, billID uint) error {
+	err := s.bills.Delete(ctx, userID, billID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return ErrBillNotFound
+	}
+	return err
+}

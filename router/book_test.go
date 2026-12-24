@@ -1,29 +1,16 @@
 package router_test
 
 import (
-	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"pg002/model"
-	"strings"
 	"testing"
 )
 
 func TestBookIsolation(t *testing.T) {
 	r, db := newTestRouter(t)
-	register := func() *http.Cookie {
-		t.Helper()
-		email := strings.ToLower(rand.Text()) + "@example.com"
-		body := fmt.Sprintf(`{"email":%q,"password":"test-password","nickname":"小明"}`, email)
-		requestJSON(t, r, "POST", "register", nil, body, 201)
-		cookies := requestJSON(t, r, "POST", "login", nil, body, 200).Result().Cookies()
-		if len(cookies) != 1 {
-			t.Fatal("缺少登录 Cookie")
-		}
-		return cookies[0]
-	}
 	list := func(cookie *http.Cookie, count int) []model.Book {
 		t.Helper()
 		w := authRequest(t, r, "GET", "books", cookie, 200)
@@ -33,7 +20,8 @@ func TestBookIsolation(t *testing.T) {
 		}
 		return books
 	}
-	a, b := register(), register()
+	_, a := registerAndLogin(t, r)
+	_, b := registerAndLogin(t, r)
 	const trip = `{"name":"旅行"}`
 	requestJSON(t, r, "POST", "books", a, `{"name":"  "}`, 400)
 	requestJSON(t, r, "POST", "books", a, trip, 201)

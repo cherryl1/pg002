@@ -1,0 +1,44 @@
+# docker compose -f compose.test.yaml up --exit-code-from tests
+# 仅供本地测试。测试账号只用于这个临时库，不对宿主机开放 MySQL 端口。
+name: pg002-test
+
+services:
+  db:
+    image: mysql:8.4
+    environment:
+      MYSQL_RANDOM_ROOT_PASSWORD: "yes"
+      MYSQL_ROOT_HOST: localhost
+      MYSQL_DATABASE: pg002test
+      MYSQL_USER: pg002test
+      MYSQL_PASSWORD: local-test-only
+    tmpfs:
+      - /var/lib/mysql
+    networks: [test-db]
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          MYSQL_PWD="$${MYSQL_PASSWORD}" mysql --protocol=TCP -h 127.0.0.1
+          -u "$${MYSQL_USER}" -D "$${MYSQL_DATABASE}" -e "SELECT 1" >/dev/null
+      interval: 2s
+      timeout: 5s
+      start_period: 30s
+      retries: 30
+
+  tests:
+    image: golang:1.26-bookworm
+    depends_on:
+      db:
+        condition: service_healthy
+    networks: [default, test-db]
+    working_dir: /workspace
+    volumes:
+      - .:/workspace:ro
+    environment:
+      PG002_TEST_DSN: "pg002test:local-test-only@tcp(db:3306)/pg002test?charset=utf8mb4&parseTime=true&loc=Local"
+    command: ["go", "test", "-mod=readonly", "-count=1", "-v", "./..."]
+
+networks:
+  default: {}
+  test-db:
+    internal: true

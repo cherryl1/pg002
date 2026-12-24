@@ -30,12 +30,23 @@ func run() error {
 	if err := database.Migrate(db); err != nil {
 		return err
 	}
-
+	if err := database.SeedCategories(db); err != nil {
+		return err
+	}
 	userRepo := repository.NewUserRepo(db)
 	userService := service.NewUserService(userRepo)
 	userHandler := handler.NewUserHandler(userService)
-	bookService := service.NewBookService(repository.NewBookRepo(db))
-	return router.New(userHandler, userService, handler.NewBookHandler(bookService)).Run(cfg.Addr)
+	bookRepo := repository.NewBookRepo(db)
+	categoryRepo := repository.NewCategoryRepo(db)
+	bookService := service.NewBookService(bookRepo)
+	categoryService := service.NewCategoryService(categoryRepo)
+	billService := service.NewBillService(repository.NewBillRepo(db), bookRepo, categoryRepo)
+	return router.New(
+		userHandler, userService,
+		handler.NewBookHandler(bookService),
+		handler.NewCategoryHandler(categoryService),
+		handler.NewBillHandler(billService),
+	).Run(cfg.Addr)
 }
 
 //export MYSQL_DSN='pg002:2002@tcp(127.0.0.1:3306)/pg002?charset=utf8mb4&parseTime=True&loc=Local'

@@ -44,18 +44,42 @@ func requestJSON(t *testing.T, r http.Handler, method, path string, cookie *http
 	return w
 }
 
+func registerAndLogin(t *testing.T, r http.Handler) (uint, *http.Cookie) {
+	t.Helper()
+	email := strings.ToLower(rand.Text()) + "@example.com"
+	body := fmt.Sprintf(`{"email":%q,"password":"test-password","nickname":"小明"}`, email)
+	w := requestJSON(t, r, "POST", "register", nil, body, 201)
+	var user handler.UserResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &user); err != nil || user.ID == 0 {
+		t.Fatalf("注册响应异常: %s", w.Body.String())
+	}
+	cookies := requestJSON(t, r, "POST", "login", nil, body, 200).Result().Cookies()
+	if len(cookies) != 1 {
+		t.Fatal("缺少登录 Cookie")
+	}
+	return user.ID, cookies[0]
+}
+
 func TestUnauthenticated(t *testing.T) {
 	// 没有令牌的请求应在中间件返回，不需要连接数据库。
 	users := service.NewUserService(nil)
-	r := router.New(handler.NewUserHandler(users), users, handler.NewBookHandler(nil))
+	r := router.New(
+		handler.NewUserHandler(users), users,
+		handler.NewBookHandler(nil), handler.NewCategoryHandler(nil), handler.NewBillHandler(nil),
+	)
 	for _, cookie := range []*http.Cookie{nil, {Name: "session", Value: ""}} {
 		authRequest(t, r, "GET", "me", cookie, 401)
 		authRequest(t, r, "POST", "logout", cookie, 401)
 		authRequest(t, r, "PUT", "password", cookie, 401)
 		authRequest(t, r, "POST", "books", cookie, 401)
 		authRequest(t, r, "GET", "books", cookie, 401)
+		authRequest(t, r, "GET", "books/21/bills", cookie, 401)
 		authRequest(t, r, "PATCH", "books/3", cookie, 401)
 		authRequest(t, r, "DELETE", "books/3", cookie, 401)
+		authRequest(t, r, "GET", "categories", cookie, 401)
+		authRequest(t, r, "POST", "bills", cookie, 401)
+		authRequest(t, r, "PUT", "bills/42", cookie, 401)
+		authRequest(t, r, "DELETE", "bills/42", cookie, 401)
 	}
 }
 
@@ -76,8 +100,17 @@ func newTestRouter(t *testing.T) (http.Handler, *gorm.DB) {
 	}
 	repo := repository.NewUserRepo(db)
 	users := service.NewUserService(repo)
-	bookService := service.NewBookService(repository.NewBookRepo(db))
-	r := router.New(handler.NewUserHandler(users), users, handler.NewBookHandler(bookService))
+	bookRepo := repository.NewBookRepo(db)
+	categoryRepo := repository.NewCategoryRepo(db)
+	bookService := service.NewBookService(bookRepo)
+	categoryService := service.NewCategoryService(categoryRepo)
+	billService := service.NewBillService(repository.NewBillRepo(db), bookRepo, categoryRepo)
+	r := router.New(
+		handler.NewUserHandler(users), users,
+		handler.NewBookHandler(bookService),
+		handler.NewCategoryHandler(categoryService),
+		handler.NewBillHandler(billService),
+	)
 	return r, db
 }
 
