@@ -14,6 +14,11 @@ import (
 
 // 用户 7 有账本 21，可使用支出分类 1 和收入分类 2。
 type billStore struct {
+	groups                          []model.CategoryStatistics
+	stats                           model.MonthlyStatistics
+	statsErr                        error
+	statsCalls                      int
+	start, end                      string
 	bookErr, categoryErr, createErr error
 	writes                          int
 	listedBills                     []model.Bill
@@ -27,6 +32,85 @@ type billStore struct {
 	billExists                      bool
 	deleteErr                       error
 	deleteUser, deleteID            uint
+}
+
+func (s *billStore) MonthlyStatistics(_ context.Context, userID, bookID uint, start, end string) (model.MonthlyStatistics, error) {
+	s.statsCalls++
+	s.start, s.end = start, end
+	if userID != 7 || bookID != 21 {
+		return model.MonthlyStatistics{}, nil
+	}
+	return s.stats, s.statsErr
+}
+
+func (s *billStore) CategoryStatistics(_ context.Context, userID, bookID uint, start, end string) ([]model.CategoryStatistics, error) {
+	s.statsCalls++
+	s.start, s.end = start, end
+	if userID != 7 || bookID != 21 {
+		return nil, nil
+	}
+	return s.groups, s.statsErr
+}
+
+func TestCategoryStatistics(t *testing.T) {
+	dbErr := errors.New("数据库异常")
+	rows := []model.CategoryStatistics{{CategoryID: 3, Total: 5000}, {CategoryID: 8, Total: 2000}}
+	for _, tc := range []struct {
+		name    string
+		bookID  uint
+		store   billStore
+		wantErr error
+		checks  int
+	}{
+		{"有支出", 21, billStore{groups: rows}, nil, 0},
+		{"无支出", 21, billStore{}, nil, 1},
+		{"无权访问", 22, billStore{}, service.ErrBookNotFound, 1},
+		{"统计失败", 21, billStore{statsErr: dbErr}, dbErr, 0},
+		{"归属查询失败", 21, billStore{bookErr: dbErr}, dbErr, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &tc.store
+			got, err := service.NewBillService(s, s, nil).CategoryStatistics(t.Context(), 7, tc.bookID, "2026-12")
+			if !errors.Is(err, tc.wantErr) || s.statsCalls != 1 || s.bookChecks != tc.checks ||
+				s.start != "2026-12-01" || s.end != "2027-01-01" {
+				t.Fatalf("统计参数或调用次数错误: %+v err=%v", s, err)
+			}
+			if err == nil && (got == nil || len(got) != len(s.groups)) {
+				t.Fatalf("分类统计结果异常: %#v", got)
+			}
+		})
+	}
+}
+
+func TestMonthlyStatistics(t *testing.T) {
+	dbErr := errors.New("数据库异常")
+	for _, tc := range []struct {
+		name    string
+		bookID  uint
+		store   billStore
+		wantErr error
+		checks  int
+	}{
+		{"有账单无需额外检查", 21, billStore{stats: model.MonthlyStatistics{Income: 100, Expense: 250, BillCount: 2}}, nil, 0},
+		{"空月份", 21, billStore{}, nil, 1},
+		{"不可访问的账本", 22, billStore{}, service.ErrBookNotFound, 1},
+		{"统计失败", 21, billStore{statsErr: dbErr}, dbErr, 0},
+		{"归属查询失败", 21, billStore{bookErr: dbErr}, dbErr, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &tc.store
+			got, err := service.NewBillService(s, s, nil).MonthlyStatistics(t.Context(), 7, tc.bookID, "2026-12")
+			if !errors.Is(err, tc.wantErr) || s.statsCalls != 1 || s.bookChecks != tc.checks {
+				t.Fatalf("统计 %d 次，归属检查 %d 次，错误 %v", s.statsCalls, s.bookChecks, err)
+			}
+			if s.start != "2026-12-01" || s.end != "2027-01-01" {
+				t.Fatalf("月份边界错误: %s ~ %s", s.start, s.end)
+			}
+			if got.Balance != s.stats.Income-s.stats.Expense {
+				t.Fatalf("结余错误: %+v", got)
+			}
+		})
+	}
 }
 
 func (s *billStore) Delete(_ context.Context, userID, billID uint) error {

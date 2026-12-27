@@ -136,3 +136,54 @@ func (r *BillRepo) Delete(ctx context.Context, userID, billID uint) error {
 	}
 	return nil
 }
+
+func (r *BillRepo) MonthlyStatistics(
+	ctx context.Context,
+	userID, bookID uint,
+	startDate, endDate string,
+) (model.MonthlyStatistics, error) {
+
+	var stats model.MonthlyStatistics
+
+	err := r.db.WithContext(ctx).
+		Model(&model.Bill{}).
+		Select(`
+			COUNT(*) AS bill_count,
+			COALESCE(SUM(CASE WHEN bills.type = 1 THEN bills.amount ELSE 0 END), 0) AS income,
+			COALESCE(SUM(CASE WHEN bills.type = 2 THEN bills.amount ELSE 0 END), 0) AS expense
+		`).
+		Joins("INNER JOIN books ON bills.book_id = books.id").
+		Where("books.user_id = ? AND books.id = ?", userID, bookID).
+		Where("bills.date >= ? AND bills.date < ?", startDate, endDate).
+		Scan(&stats).Error
+
+	return stats, err
+}
+
+func (r *BillRepo) CategoryStatistics(
+	ctx context.Context,
+	userID, bookID uint,
+	startDate, endDate string,
+) ([]model.CategoryStatistics, error) {
+
+	var stats []model.CategoryStatistics
+
+	err := r.db.WithContext(ctx).
+		Model(&model.Bill{}).
+		Select(`
+			bills.category_id,
+			categories.name,
+			SUM(bills.amount) AS total,
+			COUNT(*) AS bill_count
+		`).
+		Joins("INNER JOIN books ON bills.book_id = books.id").
+		Joins("INNER JOIN categories ON bills.category_id = categories.id").
+		Where("books.user_id = ? AND books.id = ?", userID, bookID).
+		Where("bills.date >= ? AND bills.date < ?", startDate, endDate).
+		Where("bills.type = ?", 2).
+		Group("bills.category_id, categories.name").
+		Order("total DESC, bills.category_id ASC").
+		Scan(&stats).Error
+
+	return stats, err
+}

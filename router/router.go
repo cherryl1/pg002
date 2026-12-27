@@ -34,6 +34,8 @@ func New(
 			protected.POST("/books", bookHandler.Create)
 			protected.GET("/books", bookHandler.List)
 			protected.GET("/books/:id/bills", billHandler.List)
+			protected.GET("/books/:id/statistics/monthly", billHandler.MonthlyStatistics)
+			protected.GET("/books/:id/statistics/categories", billHandler.CategoryStatistics)
 			protected.PATCH("/books/:id", bookHandler.Rename)
 			protected.DELETE("/books/:id", bookHandler.Delete)
 			protected.GET("/categories", categoryHandler.List)

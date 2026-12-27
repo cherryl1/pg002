@@ -3,11 +3,93 @@ package router_test
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"testing"
 
 	"pg002/handler"
 	"pg002/model"
 )
+
+func TestMonthlyStatisticsIsolation(t *testing.T) {
+	r, db := newTestRouter(t)
+	userID, cookie := registerAndLogin(t, r)
+	_, otherCookie := registerAndLogin(t, r)
+	var book model.Book
+	if err := db.Where("user_id = ?", userID).First(&book).Error; err != nil {
+		t.Fatal(err)
+	}
+	categories := []model.Category{
+		{UserID: &userID, Name: "工资", Type: 1},
+		{UserID: &userID, Name: "午餐", Type: 2},
+	}
+	if err := db.Create(&categories).Error; err != nil {
+		t.Fatal(err)
+	}
+	rows := []model.Bill{
+		{BookID: book.ID, CategoryID: categories[0].ID, Type: 1, Amount: 5000, Date: "2024-02-01"},
+		{BookID: book.ID, CategoryID: categories[1].ID, Type: 2, Amount: 1250, Date: "2024-02-29"},
+		{BookID: book.ID, CategoryID: categories[1].ID, Type: 2, Amount: 300, Date: "2024-03-01"},
+	}
+	if err := db.Create(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	path := fmt.Sprintf("books/%d/statistics/monthly?user_id=%d&month=", book.ID, userID)
+	authRequest(t, r, "GET", path+"2024-02", otherCookie, 404)
+	for month, want := range map[string]model.MonthlyStatistics{
+		"2024-01": {},
+		"2024-02": {Income: 5000, Expense: 1250, Balance: 3750, BillCount: 2},
+		"2024-03": {Expense: 300, Balance: -300, BillCount: 1},
+	} {
+		w := authRequest(t, r, "GET", path+month, cookie, 200)
+		var got model.MonthlyStatistics
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || got != want {
+			t.Fatalf("%s 应为 %+v，实际为 %s", month, want, w.Body.String())
+		}
+	}
+}
+
+func TestCategoryStatisticsIsolation(t *testing.T) {
+	r, db := newTestRouter(t)
+	userID, cookie := registerAndLogin(t, r)
+	_, otherCookie := registerAndLogin(t, r)
+	var book model.Book
+	if err := db.Where("user_id = ?", userID).First(&book).Error; err != nil {
+		t.Fatal(err)
+	}
+	categories := []model.Category{
+		{UserID: &userID, Name: "工资", Type: 1},
+		{UserID: &userID, Name: "交通", Type: 2},
+		{UserID: &userID, Name: "餐饮", Type: 2},
+	}
+	if err := db.Create(&categories).Error; err != nil {
+		t.Fatal(err)
+	}
+	rows := []model.Bill{
+		{BookID: book.ID, CategoryID: categories[0].ID, Type: 1, Amount: 5000, Date: "2024-02-01"},
+		{BookID: book.ID, CategoryID: categories[1].ID, Type: 2, Amount: 800, Date: "2024-02-05"},
+		{BookID: book.ID, CategoryID: categories[2].ID, Type: 2, Amount: 600, Date: "2024-02-01"},
+		{BookID: book.ID, CategoryID: categories[2].ID, Type: 2, Amount: 700, Date: "2024-02-29"},
+		{BookID: book.ID, CategoryID: categories[0].ID, Type: 1, Amount: 300, Date: "2024-01-31"},
+		{BookID: book.ID, CategoryID: categories[1].ID, Type: 2, Amount: 900, Date: "2024-03-01"},
+	}
+	if err := db.Create(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	path := fmt.Sprintf("books/%d/statistics/categories?user_id=%d&month=", book.ID, userID)
+	authRequest(t, r, "GET", path+"2024-02", otherCookie, 404)
+	if w := authRequest(t, r, "GET", path+"2024-01", cookie, 200); w.Body.String() != "[]" {
+		t.Fatalf("只有收入时应返回空数组: %s", w.Body.String())
+	}
+	w := authRequest(t, r, "GET", path+"2024-02", cookie, 200)
+	want := []model.CategoryStatistics{
+		{CategoryID: categories[2].ID, Name: "餐饮", Total: 1300, BillCount: 2},
+		{CategoryID: categories[1].ID, Name: "交通", Total: 800, BillCount: 1},
+	}
+	var got []model.CategoryStatistics
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || !slices.Equal(got, want) {
+		t.Fatalf("分类汇总应为 %+v，实际为 %s", want, w.Body.String())
+	}
+}
 
 func TestBillAmountSortAcrossPages(t *testing.T) {
 	r, db := newTestRouter(t)

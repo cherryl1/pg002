@@ -24,6 +24,88 @@ type listBillsStore struct {
 	deleteCalls int
 }
 
+func (s *listBillsStore) MonthlyStatistics(_ context.Context, userID, bookID uint, start, end string) (model.MonthlyStatistics, error) {
+	s.calls++
+	if userID != 7 || start != "2024-02-01" || end != "2024-03-01" || bookID == 24 {
+		return model.MonthlyStatistics{}, errors.New("internal database error")
+	}
+	if bookID == 21 {
+		return model.MonthlyStatistics{Income: 500, Expense: 200, BillCount: 2}, nil
+	}
+	return model.MonthlyStatistics{}, nil
+}
+
+func (s *listBillsStore) CategoryStatistics(_ context.Context, userID, bookID uint, start, end string) ([]model.CategoryStatistics, error) {
+	s.calls++
+	if userID != 7 || start != "2024-02-01" || end != "2024-03-01" || bookID == 24 {
+		return nil, errors.New("internal database error")
+	}
+	if bookID == 21 {
+		return []model.CategoryStatistics{{CategoryID: 3, Name: "餐饮", Total: 5000, BillCount: 2}}, nil
+	}
+	return nil, nil
+}
+
+func TestCategoryStatisticsHTTP(t *testing.T) {
+	store := &listBillsStore{}
+	h := handler.NewBillHandler(service.NewBillService(store, store, nil))
+	r := gin.New()
+	r.GET("/books/:id/statistics/categories", func(c *gin.Context) {
+		c.Set("user", &model.User{ID: 7})
+	}, h.CategoryStatistics)
+	for _, tc := range []struct {
+		id, month string
+		status    int
+		body      string
+	}{
+		{"21", "2024-02", 200, `[{"category_id":3,"name":"餐饮","total":5000,"bill_count":2}]`},
+		{"22", "2024-02", 200, "[]"},
+		{"23", "2024-02", 404, "账本不存在"},
+		{"24", "2024-02", 500, "账单操作失败"},
+		{"0", "2024-02", 400, "账本编号无效"},
+		{"21", "", 400, "日期格式错误"},
+		{"21", "2024-13", 400, "日期格式错误"},
+	} {
+		before := store.calls
+		w := httptest.NewRecorder()
+		path := "/books/" + tc.id + "/statistics/categories?user_id=8&month=" + tc.month
+		r.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		if w.Code != tc.status || !strings.Contains(w.Body.String(), tc.body) || (tc.status == 400 && store.calls != before) {
+			t.Fatalf("%s: %d %s", path, w.Code, w.Body.String())
+		}
+	}
+}
+
+func TestMonthlyStatisticsHTTP(t *testing.T) {
+	store := &listBillsStore{}
+	h := handler.NewBillHandler(service.NewBillService(store, store, nil))
+	r := gin.New()
+	r.GET("/books/:id/statistics/monthly", func(c *gin.Context) {
+		c.Set("user", &model.User{ID: 7})
+	}, h.MonthlyStatistics)
+	for _, tc := range []struct {
+		id, month string
+		status    int
+		body      string
+	}{
+		{"21", "2024-02", 200, `{"income":500,"expense":200,"balance":300,"bill_count":2}`},
+		{"22", "2024-02", 200, `{"income":0,"expense":0,"balance":0,"bill_count":0}`},
+		{"23", "2024-02", 404, "账本不存在"},
+		{"24", "2024-02", 500, "账单操作失败"},
+		{"0", "2024-02", 400, "账本编号无效"},
+		{"21", "", 400, "日期格式错误"},
+		{"21", "2024-13", 400, "日期格式错误"},
+	} {
+		before := store.calls
+		w := httptest.NewRecorder()
+		path := "/books/" + tc.id + "/statistics/monthly?user_id=8&month=" + tc.month
+		r.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		if w.Code != tc.status || !strings.Contains(w.Body.String(), tc.body) || (tc.status == 400 && store.calls != before) {
+			t.Fatalf("%s: %d %s", path, w.Code, w.Body.String())
+		}
+	}
+}
+
 func (s *listBillsStore) Delete(_ context.Context, userID, billID uint) error {
 	s.deleteCalls++
 	if userID != 7 {

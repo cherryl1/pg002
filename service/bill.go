@@ -16,6 +16,12 @@ type BillRepository interface {
 	Update(ctx context.Context, userID uint, bill *model.Bill) (int64, error)
 	BillExistsForUser(ctx context.Context, userID, billID uint) (bool, error)
 	Delete(ctx context.Context, userID, billID uint) error
+	MonthlyStatistics(
+		ctx context.Context,
+		userID, bookID uint,
+		startDate, endDate string,
+	) (model.MonthlyStatistics, error)
+	CategoryStatistics(ctx context.Context, userID, bookID uint, startDate, endDate string) ([]model.CategoryStatistics, error)
 }
 
 type BillCategoryRepository interface {
@@ -179,4 +185,71 @@ func (s *BillService) Delete(ctx context.Context, userID, billID uint) error {
 		return ErrBillNotFound
 	}
 	return err
+}
+
+// monthRange 返回当月首日和下月首日，查询时不包含下月首日。
+func monthRange(monthStr string) (string, string, error) {
+	month, err := time.Parse("2006-01", monthStr)
+	if err != nil {
+		return "", "", ErrInvalidDate
+	}
+	return month.Format(time.DateOnly), month.AddDate(0, 1, 0).Format(time.DateOnly), nil
+}
+
+func (s *BillService) MonthlyStatistics(
+	ctx context.Context,
+	userID, bookID uint,
+	monthStr string,
+) (model.MonthlyStatistics, error) {
+
+	startDate, endDate, err := monthRange(monthStr)
+	if err != nil {
+		return model.MonthlyStatistics{}, err
+	}
+
+	stats, err := s.bills.MonthlyStatistics(
+		ctx, userID, bookID, startDate, endDate,
+	)
+	if err != nil {
+		return model.MonthlyStatistics{}, err
+	}
+
+	// 统计查询已限定账本归属。仅当没有匹配账单时，才需区分空月份和无权访问。
+	if stats.BillCount == 0 {
+		exists, err := s.books.ExistsForUser(ctx, userID, bookID)
+		if err != nil {
+			return model.MonthlyStatistics{}, err
+		}
+		if !exists {
+			return model.MonthlyStatistics{}, ErrBookNotFound
+		}
+	}
+
+	stats.Balance = stats.Income - stats.Expense
+	return stats, nil
+}
+
+func (s *BillService) CategoryStatistics(
+	ctx context.Context, userID, bookID uint, monthStr string,
+) ([]model.CategoryStatistics, error) {
+	startDate, endDate, err := monthRange(monthStr)
+	if err != nil {
+		return nil, err
+	}
+	stats, err := s.bills.CategoryStatistics(ctx, userID, bookID, startDate, endDate)
+	if err != nil {
+		return nil, err
+	}
+	if len(stats) > 0 {
+		return stats, nil
+	}
+	// 没有支出时，自己的账本返回空数组，其他账本返回 404。
+	exists, err := s.books.ExistsForUser(ctx, userID, bookID)
+	if err != nil {
+		return nil, err
+	}
+	if !exists {
+		return nil, ErrBookNotFound
+	}
+	return []model.CategoryStatistics{}, nil
 }

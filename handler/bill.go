@@ -137,6 +137,45 @@ func (h *BillHandler) List(c *gin.Context) {
 	})
 }
 
+func statisticsIDs(c *gin.Context) (uint, uint, bool) {
+	user, ok := currentUser(c)
+	if !ok {
+		return 0, 0, false
+	}
+	bookID, err := strconv.ParseUint(c.Param("id"), 10, strconv.IntSize)
+	if err != nil || bookID == 0 {
+		c.JSON(http.StatusBadRequest, dto.ErrorResponse{Message: "账本编号无效"})
+		return 0, 0, false
+	}
+	return user.ID, uint(bookID), true
+}
+
+func (h *BillHandler) MonthlyStatistics(c *gin.Context) {
+	userID, bookID, ok := statisticsIDs(c)
+	if !ok {
+		return
+	}
+	stats, err := h.bills.MonthlyStatistics(c.Request.Context(), userID, bookID, c.Query("month"))
+	if err != nil {
+		billWriteError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, stats)
+}
+
+func (h *BillHandler) CategoryStatistics(c *gin.Context) {
+	userID, bookID, ok := statisticsIDs(c)
+	if !ok {
+		return
+	}
+	stats, err := h.bills.CategoryStatistics(c.Request.Context(), userID, bookID, c.Query("month"))
+	if err != nil {
+		billWriteError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, stats)
+}
+
 func billWriteError(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, service.ErrInvalidAmount), errors.Is(err, service.ErrInvalidBillType),

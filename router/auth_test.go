@@ -74,6 +74,8 @@ func TestUnauthenticated(t *testing.T) {
 		authRequest(t, r, "POST", "books", cookie, 401)
 		authRequest(t, r, "GET", "books", cookie, 401)
 		authRequest(t, r, "GET", "books/21/bills", cookie, 401)
+		authRequest(t, r, "GET", "books/21/statistics/monthly?month=2026-12", cookie, 401)
+		authRequest(t, r, "GET", "books/21/statistics/categories?month=2026-12", cookie, 401)
 		authRequest(t, r, "PATCH", "books/3", cookie, 401)
 		authRequest(t, r, "DELETE", "books/3", cookie, 401)
 		authRequest(t, r, "GET", "categories", cookie, 401)
