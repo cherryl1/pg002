@@ -2,6 +2,8 @@ package repository
 
 import (
 	"context"
+	"strings"
+
 	"pg002/model"
 
 	"gorm.io/gorm"
@@ -22,22 +24,71 @@ func (r *BillRepo) Create(
 	return gorm.G[model.Bill](r.db).Create(ctx, bill)
 }
 
+// 只使用预设的 SQL 片段。主排序值相同时按唯一 ID 排序，保证翻页顺序确定。
+func billOrder(q model.BillQuery) string {
+	column := "bills.date"
+	if q.Sort == "amount" {
+		column = "bills.amount"
+	}
+	if q.Order == "asc" {
+		return column + " ASC, bills.id ASC"
+	}
+	return column + " DESC, bills.id DESC"
+}
+
 func (r *BillRepo) ListByBookID(
 	ctx context.Context,
 	userID, bookID uint,
-) ([]model.Bill, error) {
+	q model.BillQuery,
+) ([]model.Bill, int64, error) {
 	var bills []model.Bill
+	var total int64
 
-	// 将 DATE 作为文本读取，避免 parseTime=true 时返回带时区的时间戳。
-	err := r.db.WithContext(ctx).
+	offset := (q.Page - 1) * q.PageSize
+	query := r.db.WithContext(ctx).
 		Model(&model.Bill{}).
-		Select("bills.id, bills.book_id, bills.category_id, bills.type, bills.amount, CAST(bills.date AS CHAR) AS date, bills.remark").
 		Joins("INNER JOIN books ON bills.book_id = books.id").
-		Where("books.user_id = ? AND books.id = ?", userID, bookID).
-		Order("bills.date DESC, bills.id DESC").
-		Find(&bills).Error
+		Where("books.user_id = ? AND books.id = ?", userID, bookID)
 
-	return bills, err
+	// 先拼好全部筛选条件，确保总数和当页数据使用相同的查询范围。
+	if q.Type != 0 {
+		query = query.Where("bills.type = ?", q.Type)
+	}
+	if q.CategoryID != 0 {
+		query = query.Where("bills.category_id = ?", q.CategoryID)
+	}
+	if q.StartDate != "" {
+		query = query.Where("bills.date >= ?", q.StartDate)
+	}
+	if q.EndDate != "" {
+		query = query.Where("bills.date <= ?", q.EndDate)
+	}
+	if q.MinAmount != nil {
+		query = query.Where("bills.amount >= ?", *q.MinAmount)
+	}
+	if q.MaxAmount != nil {
+		query = query.Where("bills.amount <= ?", *q.MaxAmount)
+	}
+	if keyword := strings.TrimSpace(q.Keyword); keyword != "" {
+		// 将用户输入的 % 和 _ 作为普通字符匹配。
+		keyword = strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(keyword)
+		query = query.Where("bills.remark LIKE ? ESCAPE '!'", "%"+keyword+"%")
+	}
+
+	query = query.Session(&gorm.Session{})
+	if err := query.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	if int64(offset) >= total {
+		return []model.Bill{}, total, nil
+	}
+	err := query.
+		Select("bills.id, bills.book_id, bills.category_id, bills.type, bills.amount, CAST(bills.date AS CHAR) AS date, bills.remark").
+		Order(billOrder(q)).
+		Limit(q.PageSize).
+		Offset(offset).
+		Find(&bills).Error
+	return bills, total, err
 }
 
 // 修改、删除和归属检查使用相同条件，匹配账单当前所在的账本。

@@ -2,10 +2,12 @@ package handler
 
 import (
 	"errors"
+	"math"
 	"net/http"
 	"strconv"
 
 	"pg002/dto"
+	"pg002/model"
 	"pg002/service"
 
 	"github.com/gin-gonic/gin"
@@ -24,6 +26,28 @@ type BillRequest struct {
 	Amount     int64  `json:"amount" binding:"required"`
 	Date       string `json:"date" binding:"required"`
 	Remark     string `json:"remark"`
+}
+
+// BillListQuery 用于 GET /books/:id/bills 的分页、筛选和排序，金额单位为分。
+type BillListQuery struct {
+	Page       int    `form:"page,default=1" binding:"min=1"`
+	PageSize   int    `form:"page_size,default=10" binding:"min=1,max=100"`
+	Type       int    `form:"type" binding:"oneof=0 1 2"`
+	CategoryID uint   `form:"category_id"`
+	StartDate  string `form:"start_date" binding:"omitempty,datetime=2006-01-02"`
+	EndDate    string `form:"end_date" binding:"omitempty,datetime=2006-01-02"`
+	MinAmount  *int64 `form:"min_amount" binding:"omitempty,min=0"`
+	MaxAmount  *int64 `form:"max_amount" binding:"omitempty,min=0"`
+	Keyword    string `form:"keyword"`
+	Sort       string `form:"sort,default=date" binding:"oneof=date amount"`
+	Order      string `form:"order,default=desc" binding:"oneof=asc desc"`
+}
+
+type BillListResponse struct {
+	Items    []model.Bill `json:"items"`
+	Total    int64        `json:"total"`
+	Page     int          `json:"page"`
+	PageSize int          `json:"page_size"`
 }
 
 func (h *BillHandler) Create(c *gin.Context) {
@@ -89,12 +113,28 @@ func (h *BillHandler) List(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, dto.ErrorResponse{Message: "账本编号无效"})
 		return
 	}
-	bills, err := h.bills.List(c.Request.Context(), user.ID, uint(bookID))
+	var q BillListQuery
+	// 先校验页码和每页条数，再确认计算 offset 时不会溢出。
+	if err := c.ShouldBindQuery(&q); err != nil || q.Page-1 > math.MaxInt/q.PageSize {
+		c.JSON(http.StatusBadRequest, dto.ErrorResponse{Message: "账单查询参数错误"})
+		return
+	}
+	if q.EndDate != "" && q.StartDate > q.EndDate {
+		c.JSON(http.StatusBadRequest, dto.ErrorResponse{Message: "开始日期不能晚于结束日期"})
+		return
+	}
+	if q.MinAmount != nil && q.MaxAmount != nil && *q.MinAmount > *q.MaxAmount {
+		c.JSON(http.StatusBadRequest, dto.ErrorResponse{Message: "最低金额不能大于最高金额"})
+		return
+	}
+	bills, total, err := h.bills.List(c.Request.Context(), user.ID, uint(bookID), model.BillQuery(q))
 	if err != nil {
 		billWriteError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, bills)
+	c.JSON(http.StatusOK, BillListResponse{
+		Items: bills, Total: total, Page: q.Page, PageSize: q.PageSize,
+	})
 }
 
 func billWriteError(c *gin.Context, err error) {

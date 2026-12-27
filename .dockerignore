@@ -1,0 +1,16 @@
+**
+!go.mod
+!go.sum
+!main.go
+!cmd/healthcheck/
+!config/
+!database/
+!dto/
+!handler/
+!middleware/
+!model/
+!repository/
+!router/
+!service/
+**/*_test.go
+**/.env*

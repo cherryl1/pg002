@@ -12,7 +12,7 @@ import (
 
 type BillRepository interface {
 	Create(ctx context.Context, bill *model.Bill) error
-	ListByBookID(ctx context.Context, userID, bookID uint) ([]model.Bill, error)
+	ListByBookID(ctx context.Context, userID, bookID uint, q model.BillQuery) ([]model.Bill, int64, error)
 	Update(ctx context.Context, userID uint, bill *model.Bill) (int64, error)
 	BillExistsForUser(ctx context.Context, userID, billID uint) (bool, error)
 	Delete(ctx context.Context, userID, billID uint) error
@@ -151,25 +151,26 @@ func (s *BillService) Update(ctx context.Context, userID, billID uint, input Bil
 
 func (s *BillService) List(
 	ctx context.Context,
-	userID, bookID uint,
-) ([]model.Bill, error) {
-	bills, err := s.bills.ListByBookID(ctx, userID, bookID)
+	userID, bookID uint, q model.BillQuery,
+) ([]model.Bill, int64, error) {
+	bills, total, err := s.bills.ListByBookID(ctx, userID, bookID, q)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	if len(bills) > 0 {
-		return bills, nil
+	// 总数已经限定用户和账本，即使当前页为空也应保留总数。
+	if total > 0 {
+		return bills, total, nil
 	}
 
-	// JOIN 没有匹配行时，需区分自己的空账本和不可访问的账本。
+	// 没有匹配行时，还需区分筛选结果为空和账本不可访问。
 	bookExists, err := s.books.ExistsForUser(ctx, userID, bookID)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if !bookExists {
-		return nil, ErrBookNotFound
+		return nil, 0, ErrBookNotFound
 	}
-	return []model.Bill{}, nil
+	return []model.Bill{}, 0, nil
 }
 
 func (s *BillService) Delete(ctx context.Context, userID, billID uint) error {

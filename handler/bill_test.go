@@ -16,6 +16,7 @@ import (
 )
 
 type listBillsStore struct {
+	query       model.BillQuery
 	calls       int
 	updated     *model.Bill
 	updateUser  uint
@@ -87,23 +88,60 @@ func (s *listBillsStore) Create(context.Context, *model.Bill) error {
 	panic("查询账单时不应写入")
 }
 
-func (s *listBillsStore) ListByBookID(_ context.Context, userID, bookID uint) ([]model.Bill, error) {
+func (s *listBillsStore) ListByBookID(_ context.Context, userID, bookID uint, q model.BillQuery) ([]model.Bill, int64, error) {
+	s.query = q
 	s.calls++
 	if userID != 7 {
-		return nil, errors.New("错误的用户身份")
+		return nil, 0, errors.New("错误的用户身份")
 	}
 	switch bookID {
 	case 21:
-		return []model.Bill{{ID: 42, BookID: 21}}, nil
+		if q.Page == 2 && q.PageSize == 5 {
+			return []model.Bill{}, 1, nil
+		}
+		return []model.Bill{{ID: 42, BookID: 21}}, 1, nil
 	case 24:
-		return nil, errors.New("internal database error")
+		return nil, 0, errors.New("internal database error")
 	default:
-		return nil, nil
+		return nil, 0, nil
 	}
 }
 
 func (s *listBillsStore) ExistsForUser(_ context.Context, userID, bookID uint) (bool, error) {
 	return userID == 7 && bookID == 22, nil
+}
+
+func TestBillListQuery(t *testing.T) {
+	for _, tc := range []struct {
+		query      string
+		page, size int
+	}{
+		{"", 1, 10},
+		{"page=3", 3, 10},
+		{"page_size=100", 1, 100},
+		{"page=2&page_size=5", 2, 5},
+		{"page=0", 0, 0},
+		{"page=-1", 0, 0},
+		{"page=abc", 0, 0},
+		{"page_size=0", 0, 0},
+		{"page_size=101", 0, 0},
+	} {
+		t.Run(tc.query, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest("GET", "/books/21/bills?"+tc.query, nil)
+			var q handler.BillListQuery
+			err := c.ShouldBindQuery(&q)
+			if tc.page == 0 {
+				if err == nil {
+					t.Fatalf("应拒绝无效参数 %q", tc.query)
+				}
+				return
+			}
+			if err != nil || q.Page != tc.page || q.PageSize != tc.size {
+				t.Fatalf("期望第 %d 页，每页 %d 条，实际 %+v，错误 %v", tc.page, tc.size, q, err)
+			}
+		})
+	}
 }
 
 func TestBillListHTTP(t *testing.T) {
@@ -113,13 +151,38 @@ func TestBillListHTTP(t *testing.T) {
 	r.GET("/books/:id/bills", func(c *gin.Context) {
 		c.Set("user", &model.User{ID: 7})
 	}, h.List)
+	for _, query := range []string{
+		"page=0", "page_size=101", "page_size=0", "page=9223372036854775807&page_size=2",
+		"type=3", "category_id=-1", "min_amount=-1", "max_amount=-1", "min_amount=10&max_amount=0",
+		"start_date=2026-02-29", "end_date=abc", "start_date=2026-12-02&end_date=2026-12-01",
+		"sort=remark", "sort=amount%20desc", "order=up", "order=desc%2Cid",
+	} {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest("GET", "/books/21/bills?"+query, nil))
+		if w.Code != 400 || store.calls != 0 {
+			t.Fatalf("无效查询参数 %s 应在查询前被拒绝，实际 %d", query, w.Code)
+		}
+	}
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest("GET", "/books/21/bills?page=2&page_size=5&type=2&category_id=3&start_date=2026-12-01&end_date=2026-12-31&min_amount=0&max_amount=5000&keyword=午饭&sort=amount&order=asc", nil))
+	q := store.query
+	if q.Sort != "amount" || q.Order != "asc" {
+		t.Fatalf("排序参数传递错误: %+v", q)
+	}
+	if q.Type != 2 || q.CategoryID != 3 || q.StartDate != "2026-12-01" || q.EndDate != "2026-12-31" ||
+		q.MinAmount == nil || *q.MinAmount != 0 || q.MaxAmount == nil || *q.MaxAmount != 5000 || q.Keyword != "午饭" {
+		t.Fatalf("筛选参数传递错误: %+v", q)
+	}
+	if w.Code != 200 || w.Body.String() != `{"items":[],"total":1,"page":2,"page_size":5}` {
+		t.Fatalf("超出末页的响应异常: %d %s", w.Code, w.Body.String())
+	}
 	for _, tc := range []struct {
 		id     string
 		status int
 		body   string
 	}{
 		{"21", 200, `"id":42`},
-		{"22", 200, "[]"},
+		{"22", 200, `{"items":[],"total":0,"page":1,"page_size":10}`},
 		{"23", 404, "账本不存在"},
 		{"24", 500, "账单操作失败"},
 		{"0", 400, "账本编号无效"},
@@ -129,6 +192,9 @@ func TestBillListHTTP(t *testing.T) {
 			before := store.calls
 			w := httptest.NewRecorder()
 			r.ServeHTTP(w, httptest.NewRequest("GET", "/books/"+tc.id+"/bills?user_id=8", nil))
+			if tc.status == 200 && (store.query.Sort != "date" || store.query.Order != "desc") {
+				t.Fatalf("默认排序应为日期倒序: %+v", store.query)
+			}
 			body := w.Body.String()
 			if w.Code != tc.status || !strings.Contains(body, tc.body) || strings.Contains(body, "internal database error") {
 				t.Fatalf("状态码 %d，响应 %s", w.Code, body)

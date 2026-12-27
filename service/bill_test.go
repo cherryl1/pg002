@@ -67,15 +67,19 @@ func (s *billStore) BillExistsForUser(_ context.Context, userID, billID uint) (b
 	return s.billExists, s.checkErr
 }
 
-func (s *billStore) ListByBookID(_ context.Context, userID, bookID uint) ([]model.Bill, error) {
+func (s *billStore) ListByBookID(_ context.Context, userID, bookID uint, q model.BillQuery) ([]model.Bill, int64, error) {
 	s.listCalls++
 	if s.listErr != nil {
-		return nil, s.listErr
+		return nil, 0, s.listErr
 	}
 	if userID != 7 || bookID != 21 {
-		return []model.Bill{}, nil
+		return []model.Bill{}, 0, nil
 	}
-	return s.listedBills, nil
+	total := int64(len(s.listedBills))
+	if int64((q.Page-1)*q.PageSize) >= total {
+		return []model.Bill{}, total, nil
+	}
+	return s.listedBills, total, nil
 }
 
 func (s *billStore) ExistsForUser(_ context.Context, userID, bookID uint) (bool, error) {
@@ -128,7 +132,7 @@ func TestListBills(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store := &tc.store
-			got, err := service.NewBillService(store, store, nil).List(t.Context(), tc.userID, tc.bookID)
+			got, total, err := service.NewBillService(store, store, nil).List(t.Context(), tc.userID, tc.bookID, model.BillQuery{Page: 1, PageSize: 10})
 			if !errors.Is(err, tc.wantErr) {
 				t.Fatalf("实际错误 %v，预期 %v", err, tc.wantErr)
 			}
@@ -141,7 +145,7 @@ func TestListBills(t *testing.T) {
 				}
 				return
 			}
-			if got == nil || len(got) != len(store.listedBills) {
+			if got == nil || len(got) != len(store.listedBills) || total != int64(len(store.listedBills)) {
 				t.Fatalf("应返回非 nil 的切片，长度为 %d，实际为 %#v", len(store.listedBills), got)
 			}
 			for i, bill := range got {
@@ -150,6 +154,14 @@ func TestListBills(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestListBillsPastLastPage(t *testing.T) {
+	store := &billStore{listedBills: make([]model.Bill, 35)}
+	items, total, err := service.NewBillService(store, store, nil).List(t.Context(), 7, 21, model.BillQuery{Page: 5, PageSize: 10})
+	if err != nil || items == nil || len(items) != 0 || total != 35 || store.bookChecks != 0 {
+		t.Fatalf("超出末页应保留总数且不再查账本，实际 items=%#v total=%d checks=%d err=%v", items, total, store.bookChecks, err)
 	}
 }
 

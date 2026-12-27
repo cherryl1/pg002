@@ -5,8 +5,48 @@ import (
 	"fmt"
 	"testing"
 
+	"pg002/handler"
 	"pg002/model"
 )
+
+func TestBillAmountSortAcrossPages(t *testing.T) {
+	r, db := newTestRouter(t)
+	userID, cookie := registerAndLogin(t, r)
+	var book model.Book
+	if err := db.Where("user_id = ?", userID).First(&book).Error; err != nil {
+		t.Fatal(err)
+	}
+	category := model.Category{UserID: &userID, Name: "午餐", Type: 2}
+	if err := db.Create(&category).Error; err != nil {
+		t.Fatal(err)
+	}
+	// 两笔同金额账单分处两页，日期顺序与 ID 顺序相反。
+	rows := []model.Bill{
+		{BookID: book.ID, CategoryID: category.ID, Type: 2, Amount: 500, Date: "2026-12-03"},
+		{BookID: book.ID, CategoryID: category.ID, Type: 2, Amount: 100, Date: "2026-12-02"},
+		{BookID: book.ID, CategoryID: category.ID, Type: 2, Amount: 500, Date: "2026-12-01"},
+	}
+	if err := db.Create(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		order string
+		want  []uint
+	}{
+		{"asc", []uint{rows[1].ID, rows[0].ID, rows[2].ID}},
+		{"desc", []uint{rows[2].ID, rows[0].ID, rows[1].ID}},
+	} {
+		for i, id := range tc.want {
+			path := fmt.Sprintf("books/%d/bills?sort=amount&order=%s&page=%d&page_size=1", book.ID, tc.order, i+1)
+			w := authRequest(t, r, "GET", path, cookie, 200)
+			var got handler.BillListResponse
+			if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || got.Total != 3 ||
+				len(got.Items) != 1 || got.Items[0].ID != id {
+				t.Fatalf("%s 预期账单 %d，实际 %s", path, id, w.Body.String())
+			}
+		}
+	}
+}
 
 func TestDeleteBillIsolation(t *testing.T) {
 	r, db := newTestRouter(t)
@@ -53,8 +93,10 @@ func TestCreateBillIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	ownPath := fmt.Sprintf("books/%d/bills?user_id=%d", own.ID, b)
-	if w := authRequest(t, r, "GET", ownPath, cookie, 200); w.Body.String() != "[]" {
-		t.Fatalf("空账本应返回 []，实际为 %s", w.Body.String())
+	var empty handler.BillListResponse
+	if w := authRequest(t, r, "GET", ownPath, cookie, 200); json.Unmarshal(w.Body.Bytes(), &empty) != nil ||
+		empty.Items == nil || len(empty.Items) != 0 || empty.Total != 0 || empty.Page != 1 || empty.PageSize != 10 {
+		t.Fatalf("空账本分页异常: %s", w.Body.String())
 	}
 	authRequest(t, r, "GET", fmt.Sprintf("books/%d/bills", other.ID), cookie, 404)
 	categories := []model.Category{
@@ -88,9 +130,9 @@ func TestCreateBillIsolation(t *testing.T) {
 		t.Fatalf("应只保存 A 的午饭账单，实际为 %+v", rows)
 	}
 	w := authRequest(t, r, "GET", ownPath, cookie, 200)
-	var listed []model.Bill
-	if err := json.Unmarshal(w.Body.Bytes(), &listed); err != nil || len(listed) != 1 ||
-		listed[0].ID != created.ID || listed[0].Date != created.Date {
+	var listed handler.BillListResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &listed); err != nil || len(listed.Items) != 1 || listed.Total != 1 ||
+		listed.Items[0].ID != created.ID || listed.Items[0].Date != created.Date {
 		t.Fatalf("查询结果与创建的账单不一致: %s", w.Body.String())
 	}
 

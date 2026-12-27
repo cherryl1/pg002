@@ -1,21 +1,47 @@
 # pg002 个人记账练习项目
 
-沿用 pg001 的 Go、Gin、GORM 和 SQLite 分层结构。当前只完成启动、建表、依赖组装和健康检查。业务接口和前端留作练习，说明.docx 是后续目标。
+后端使用 Go、Gin、GORM 和 MySQL 8.4，已实现用户认证、账本管理、分类查询和账单增删改查。Docker 开发环境包含 MySQL 和 Go API，前端单独运行。
 
-## 启动
+## 使用 Docker 启动开发环境
 
-在 pg002 目录运行 `go run .`，访问 http://127.0.0.1:8080/healthz 应返回 `{"status":"ok"}`。根路径尚未注册，访问会返回 404。
+启动 Docker Desktop，在项目根目录打开终端。首次在新电脑上使用时，将 `.env.example` 复制为 `.env`，给 `PG002_DB_PASSWORD` 和 `PG002_ROOT_PASSWORD` 分别填写不同的随机密码。建议使用随机十六进制字符串。已有 `.env` 时请保留原文件，切勿提交密码。
 
-首次启动会创建 data/pg002.db。model 目录保留 User、Session、Book、Category 和 Bill 五个模型。Book 对应原来的 Ab，Category 对应 ConsumeType。金额单位为分，类型 1 表示收入，2 表示支出。预设分类的 UserID 为空，尚未写入预设数据。
+```powershell
+docker compose up -d --build --wait
+docker compose ps
+Invoke-RestMethod http://127.0.0.1:8080/healthz
+```
 
-## 练习 1　把本地开发库换成 MySQL
+看到两个服务均为 `healthy`，并且接口返回 `status` 为 `ok`，说明后端已启动。首次启动会自动建表并添加预设分类。修改 Go 代码后重新运行上面的启动命令。遇到启动问题可用 `docker compose logs --tail 80 api db` 查看日志。
 
-当前 SQLite 版本可作为对照。目标是使用 Go、Gin、GORM 和 MySQL 构建 PC 浏览器端的个人收支管理系统。只维护一种数据库即可。
+| 访问位置 | 地址 | 用法 |
+|---|---|---|
+| 容器内的 Go 服务 | `db:3306` | Compose 自动注入 `MYSQL_DSN` |
+| 本机数据库客户端 | `127.0.0.1:3307` | 数据库和用户名均为 `pg002`，密码见 `.env` 中的 `PG002_DB_PASSWORD` |
+| 本机浏览器或前端 | `http://127.0.0.1:8080` | 健康检查路径为 `/healthz`，业务接口前缀为 `/api/v1` |
 
-- [ ] 在 config/config.go 设计连接配置，凭据从环境变量读取。
-- [ ] 在 database/database.go 更换驱动，检查连接池、建表流程和 go.mod 依赖。
-- [ ] 在独立的 MySQL 练习库中确认五张表、索引和外键。检查日期列及带索引的字符串列类型。
-- [ ] 验收时连续启动两次，确认已有数据保留。连接配置错误时，启动应明确报错。
+执行 `docker compose down` 可停止并移除容器，开发库保留在本机的 `pg002-dev_mysql-data` 命名卷。不要加 `-v`，那会删除开发数据。不同电脑的数据独立，旧服务器数据不会自动导入。MySQL 首次初始化后，单改 `.env` 不会修改库内密码。
+
+## 只运行数据库，在本机调试 Go
+
+如已启动容器版 API，先执行 `docker compose stop api` 释放 8080 端口。本机 `go run .` 读取当前终端的环境变量。以下 PowerShell 命令适用于上述未加引号的十六进制密码。
+
+```powershell
+docker compose up -d --wait db
+$dbPassword = (Get-Content .env | Where-Object { $_ -match '^PG002_DB_PASSWORD=' }) -replace '^PG002_DB_PASSWORD=', ''
+if (-not $dbPassword) { throw '请检查 .env 中的 PG002_DB_PASSWORD' }
+$env:MYSQL_DSN = "pg002:${dbPassword}@tcp(127.0.0.1:3307)/pg002?charset=utf8mb4&parseTime=true&loc=Local"
+go run .
+```
+
+## 运行独立的集成测试
+
+```powershell
+docker compose -f compose.test.yaml up --exit-code-from tests
+docker compose -f compose.test.yaml down
+```
+
+测试项目 `pg002-test` 使用独立的 `PG002_TEST_DSN` 和临时库 `pg002test`。测试库随容器停止而清空。请勿将测试连接指向开发库。
 
 ## 练习 2　邮箱注册
 

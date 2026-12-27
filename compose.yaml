@@ -1,0 +1,45 @@
+name: pg002-dev
+
+services:
+  db:
+    image: mysql:8.4
+    environment:
+      MYSQL_ROOT_HOST: localhost
+      MYSQL_ROOT_PASSWORD: ${PG002_ROOT_PASSWORD:?Set PG002_ROOT_PASSWORD in .env}
+      MYSQL_DATABASE: pg002
+      MYSQL_USER: pg002
+      MYSQL_PASSWORD: ${PG002_DB_PASSWORD:?Set PG002_DB_PASSWORD in .env}
+    volumes:
+      - mysql-data:/var/lib/mysql
+    ports:
+      - "127.0.0.1:3307:3306"
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          MYSQL_PWD="$${MYSQL_PASSWORD}" mysql --protocol=TCP -h 127.0.0.1
+          -u "$${MYSQL_USER}" -D "$${MYSQL_DATABASE}" -e "SELECT 1" >/dev/null
+      interval: 3s
+      timeout: 5s
+      start_period: 30s
+      retries: 30
+
+  api:
+    build: .
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PG002_ADDR: "0.0.0.0:8080"
+      MYSQL_DSN: "pg002:${PG002_DB_PASSWORD:?Set PG002_DB_PASSWORD in .env}@tcp(db:3306)/pg002?charset=utf8mb4&parseTime=true&loc=Local"
+    ports:
+      - "127.0.0.1:8080:8080"
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/healthcheck", "http://127.0.0.1:8080/healthz"]
+      interval: 3s
+      timeout: 5s
+      start_period: 10s
+      retries: 15
+
+volumes:
+  mysql-data:
