@@ -22,6 +22,7 @@ type BillRepository interface {
 		startDate, endDate string,
 	) (model.MonthlyStatistics, error)
 	CategoryStatistics(ctx context.Context, userID, bookID uint, startDate, endDate string) ([]model.CategoryStatistics, error)
+	TrendStatistics(ctx context.Context, userID, bookID uint, startDate, endDate string, daily bool) ([]model.TrendPoint, error)
 }
 
 type BillCategoryRepository interface {
@@ -54,6 +55,7 @@ var (
 	ErrInvalidAmount        = errors.New("金额必须大于0")
 	ErrInvalidBillType      = errors.New("收支类型错误")
 	ErrInvalidDate          = errors.New("日期格式错误")
+	ErrInvalidTrendRange    = errors.New("趋势范围必须为 0、6 或 12")
 	ErrCategoryNotFound     = errors.New("分类不存在")
 	ErrCategoryTypeMismatch = errors.New("分类与收支类型不一致")
 	ErrBillNotFound         = errors.New("账单不存在")
@@ -196,6 +198,68 @@ func monthRange(monthStr string) (string, string, error) {
 	return month.Format(time.DateOnly), month.AddDate(0, 1, 0).Format(time.DateOnly), nil
 }
 
+// 统计查询已限定账本归属。仅当没有匹配账单时，才需区分空账本和无权访问。
+func (s *BillService) checkEmptyBook(ctx context.Context, userID, bookID uint) error {
+	exists, err := s.books.ExistsForUser(ctx, userID, bookID)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return ErrBookNotFound
+	}
+	return nil
+}
+
+// TrendStatistics 以指定月份为最后一个月。months 为 0 时返回该月每日收支。
+func (s *BillService) TrendStatistics(
+	ctx context.Context, userID, bookID uint, monthStr string, months int,
+) ([]model.TrendPoint, error) {
+	month, err := time.Parse("2006-01", monthStr)
+	if err != nil {
+		return nil, ErrInvalidDate
+	}
+	end := month.AddDate(0, 1, 0)
+	start := month
+	layout := "2006-01"
+	stepMonths, stepDays := 1, 0
+	switch months {
+	case 0:
+		layout = time.DateOnly
+		stepMonths, stepDays = 0, 1
+	case 6, 12:
+		start = end.AddDate(0, -months, 0)
+	default:
+		return nil, ErrInvalidTrendRange
+	}
+	if start.Year() < 1000 || end.Year() > 9999 {
+		return nil, ErrInvalidDate
+	}
+
+	rows, err := s.bills.TrendStatistics(ctx, userID, bookID, start.Format(time.DateOnly), end.Format(time.DateOnly), months == 0)
+	if err != nil {
+		return nil, err
+	}
+	if len(rows) == 0 {
+		if err := s.checkEmptyBook(ctx, userID, bookID); err != nil {
+			return nil, err
+		}
+	}
+
+	// 按日历顺序生成完整时间轴。没有分组的日期从 map 取到的收支均为零。
+	byDate := make(map[string]model.TrendPoint, len(rows))
+	for _, row := range rows {
+		byDate[row.Date] = row
+	}
+	var points []model.TrendPoint
+	for d := start; d.Before(end); d = d.AddDate(0, stepMonths, stepDays) {
+		date := d.Format(layout)
+		point := byDate[date]
+		point.Date = date
+		points = append(points, point)
+	}
+	return points, nil
+}
+
 func (s *BillService) MonthlyStatistics(
 	ctx context.Context,
 	userID, bookID uint,
@@ -214,14 +278,9 @@ func (s *BillService) MonthlyStatistics(
 		return model.MonthlyStatistics{}, err
 	}
 
-	// 统计查询已限定账本归属。仅当没有匹配账单时，才需区分空月份和无权访问。
 	if stats.BillCount == 0 {
-		exists, err := s.books.ExistsForUser(ctx, userID, bookID)
-		if err != nil {
+		if err := s.checkEmptyBook(ctx, userID, bookID); err != nil {
 			return model.MonthlyStatistics{}, err
-		}
-		if !exists {
-			return model.MonthlyStatistics{}, ErrBookNotFound
 		}
 	}
 
@@ -244,12 +303,8 @@ func (s *BillService) CategoryStatistics(
 		return stats, nil
 	}
 	// 没有支出时，自己的账本返回空数组，其他账本返回 404。
-	exists, err := s.books.ExistsForUser(ctx, userID, bookID)
-	if err != nil {
+	if err := s.checkEmptyBook(ctx, userID, bookID); err != nil {
 		return nil, err
-	}
-	if !exists {
-		return nil, ErrBookNotFound
 	}
 	return []model.CategoryStatistics{}, nil
 }

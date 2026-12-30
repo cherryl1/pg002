@@ -1,10 +1,45 @@
-# pg002 个人记账练习项目
+# 轻账（QingZhang）
 
-后端使用 Go、Gin、GORM 和 MySQL 8.4，已实现用户认证、账本管理、分类查询和账单增删改查。Docker 开发环境包含 MySQL 和 Go API，前端单独运行。
+轻账是一个面向个人的多账本收支管理项目。用户可以按日期、金额和分类筛选账单，查看月度结余、支出构成和收支趋势。
 
-## 使用 Docker 启动开发环境
+**当前进度**　Go API 使用 MySQL 保存数据。Vue 页面仍使用浏览器本地演示数据，尚未接入 API。即使同时启动两端，网页上的操作也不会写入 MySQL。
 
-启动 Docker Desktop，在项目根目录打开终端。首次在新电脑上使用时，将 `.env.example` 复制为 `.env`，给 `PG002_DB_PASSWORD` 和 `PG002_ROOT_PASSWORD` 分别填写不同的随机密码。建议使用随机十六进制字符串。已有 `.env` 时请保留原文件，切勿提交密码。
+后端使用 Go、Gin、GORM 和 MySQL 8.4，前端使用 Vue 3、TypeScript、Vite 和 ECharts。
+
+## 文档导航
+
+| 想做什么 | 从这里开始 |
+| --- | --- |
+| 启动服务，写入第一笔账单 | [快速启动](#快速启动) · [PowerShell 记账示例](docs/api.md#首次记账示例) |
+| 查请求参数和返回值 | [API 文档](docs/api.md) · [路由定义](router/router.go) |
+| 查看数据关系和索引 | [数据库设计与查询示例](docs/database.md) |
+| 运行页面，接入真实数据 | [前端演示与联调](web/README.md) |
+| 选择下一项开发任务 | [开发路线与验收清单](docs/roadmap.md) |
+| 复盘会话、事务、分页和统计 | [学习记录与可运行的测试](docs/learning.md) |
+
+## 功能进度
+
+| 模块 | Go API 已实现 | 前端演示与待办 |
+| --- | --- | --- |
+| 账号 | 注册、登录、查询当前用户、退出、修改密码 | 当前为本地账号，待接入会话恢复。修改昵称还缺后端接口 |
+| 账本 | 注册时创建默认账本，支持新建、查询、重命名、删除空账本 | 页面可切换账本，待按真实账本 ID 加载数据 |
+| 分类 | 初始化预设分类，查询预设分类和当前用户的分类 | 自定义分类的新增、重命名和删除仅在本地生效 |
+| 账单 | 单笔增删改、组合筛选、分页、日期与金额排序 | 批量删除、批量改分类和 CSV 导出仅在本地生效 |
+| 看板 | 月度收支与结余、支出分类汇总、按日或按月统计趋势 | ECharts 暂用本地账单计算图表 |
+
+## 快速启动
+
+以下 PowerShell 命令从项目根目录执行。后端和前端可以独立运行。
+
+### 启动 API 和 MySQL
+
+启动 Docker Desktop，使用支持 `--wait` 的 Docker Compose。在新环境中先准备配置文件。
+
+```powershell
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+```
+
+首次配置时，在 `.env` 中为 `PG002_DB_PASSWORD` 和 `PG002_ROOT_PASSWORD` 分别填写不同的随机密码。建议使用不带引号的随机十六进制字符串，方便兼容下方本机调试命令。保留已有配置，不要提交 `.env`。
 
 ```powershell
 docker compose up -d --build --wait
@@ -12,19 +47,25 @@ docker compose ps
 Invoke-RestMethod http://127.0.0.1:8080/healthz
 ```
 
-看到两个服务均为 `healthy`，并且接口返回 `status` 为 `ok`，说明后端已启动。首次启动会自动建表并添加预设分类。修改 Go 代码后重新运行上面的启动命令。遇到启动问题可用 `docker compose logs --tail 80 api db` 查看日志。
+两个服务应显示 `healthy`，健康检查返回 `{"status":"ok"}`。启动时 API 会自动迁移表结构并补充预设分类。要验证数据库读写，可按[首次记账示例](docs/api.md#首次记账示例)注册、登录并查询一笔新账单。
 
-| 访问位置 | 地址 | 用法 |
-|---|---|---|
-| 容器内的 Go 服务 | `db:3306` | Compose 自动注入 `MYSQL_DSN` |
-| 本机数据库客户端 | `127.0.0.1:3307` | 数据库和用户名均为 `pg002`，密码见 `.env` 中的 `PG002_DB_PASSWORD` |
-| 本机浏览器或前端 | `http://127.0.0.1:8080` | 健康检查路径为 `/healthz`，业务接口前缀为 `/api/v1` |
+| 访问方 | 地址 | 说明 |
+| --- | --- | --- |
+| 本机 API 客户端 | `http://127.0.0.1:8080/api/v1` | 业务接口，8080 端口不提供 Vue 页面 |
+| 本机数据库客户端 | `127.0.0.1:3307` | 库名和用户名均为 `pg002`，密码取自 `PG002_DB_PASSWORD` |
+| Compose 内的 API | `db:3306` | Compose 自动注入 `MYSQL_DSN` |
 
-执行 `docker compose down` 可停止并移除容器，开发库保留在本机的 `pg002-dev_mysql-data` 命名卷。不要加 `-v`，那会删除开发数据。不同电脑的数据独立，旧服务器数据不会自动导入。MySQL 首次初始化后，单改 `.env` 不会修改库内密码。
+- 修改 Go 代码后重新执行 `docker compose up -d --build --wait`。启动失败时用 `docker compose logs --tail 80 api db` 排查。
+- `docker compose down` 停止并移除容器，开发数据保留在本机的 `pg002-dev_mysql-data` 卷。**加上 `-v` 会删除该卷和其中的数据。**
+- 不同电脑的开发库相互独立。MySQL 初始化后，仅修改 `.env` 不会更改库内密码。
 
-## 只运行数据库，在本机调试 Go
+### 仅启动前端演示
 
-如已启动容器版 API，先执行 `docker compose stop api` 释放 8080 端口。本机 `go run .` 读取当前终端的环境变量。以下 PowerShell 命令适用于上述未加引号的十六进制密码。
+安装 Node.js 22.12+ 或 24 和 pnpm，按[前端说明](web/README.md)启动 Vite。演示无需数据库，请勿录入真实密码或敏感账单。
+
+### 在本机调试 Go
+
+本机需具备 [go.mod](go.mod) 指定的 Go 1.26.5 或兼容的更新工具链。先按上文配置 `.env`。如已启动容器版 API，执行 `docker compose stop api` 释放 8080 端口。
 
 ```powershell
 docker compose up -d --wait db
@@ -34,46 +75,47 @@ $env:MYSQL_DSN = "pg002:${dbPassword}@tcp(127.0.0.1:3307)/pg002?charset=utf8mb4&
 go run .
 ```
 
-## 运行独立的集成测试
+本机进程读取当前终端的环境变量，默认监听 `127.0.0.1:8080`，可通过 `PG002_ADDR` 调整。
+
+## 后端设计
+
+[main.go](main.go) 读取[配置](config/config.go)、[初始化数据库](database/database.go)并组装依赖。以新增账单为例，请求依次经过以下步骤。
+
+1. [路由](router/router.go)匹配 `POST /api/v1/bills`，[认证中间件](middleware/auth.go)根据会话确定当前用户。
+2. [Handler](handler/bill.go) 解析请求体，把当前用户 ID 和账单输入交给服务层。
+3. [Service](service/bill.go) 校验金额、日期、账本归属与分类，构造允许写入的字段。
+4. [Repository](repository/bill.go) 通过 GORM 写入 MySQL，处理器返回 201 和带有 ID 的账单。
+
+| 设计问题 | 实现方式 |
+| --- | --- |
+| 登录和会话撤销 | bcrypt 保存密码哈希。HttpOnly Cookie 携带会话令牌，数据库只存令牌的 SHA-256 摘要。退出仅撤销当前会话，修改密码时在同一事务中撤销全部会话 |
+| 注册失败回滚 | 创建用户与默认账本共用一个事务，任一步失败都回滚 |
+| 并发删除账本 | 在事务中先锁定当前用户行，再锁定目标账本，检查剩余数量和账单。即使同时删除两个空账本，也必须保留至少一个 |
+| 账单归属与分页 | 按当前用户和账本限定查询范围，计数和列表复用筛选条件。日期或金额相同时再按 ID 排序 |
+| 统计 | MySQL 按日期范围聚合，服务层计算结余并为趋势中没有账单的日期补零 |
+
+[数据模型](model) 包含 `users`、`sessions`、`books`、`categories` 和 `bills` 五张表。账单通过账本归属用户，预设分类的 `user_id` 为 `NULL`。金额使用整数分。账单表为账本与日期、账本与金额分别建立联合索引。
+
+## 测试
+
+### 本机检查
+
+```powershell
+go test -count=1 -v ./...
+go vet ./...
+```
+
+未设置 `PG002_TEST_DSN` 时，依赖 MySQL 的路由集成测试会显示 `SKIP`，其余测试仍可运行。仅凭包级别的 `ok` 无法判断数据库场景是否执行。
+
+### 独立 MySQL 集成测试
 
 ```powershell
 docker compose -f compose.test.yaml up --exit-code-from tests
 docker compose -f compose.test.yaml down
 ```
 
-测试项目 `pg002-test` 使用独立的 `PG002_TEST_DSN` 和临时库 `pg002test`。测试库随容器停止而清空。请勿将测试连接指向开发库。
+[测试配置](compose.test.yaml) 使用独立项目 `pg002-test` 和临时数据库 `pg002test`，自动注入 `PG002_TEST_DSN`。测试覆盖登录会话、账本并发删除、跨用户数据隔离和统计聚合等场景。查看第一条命令的测试输出和退出码，测试库随数据库容器停止而清空。**不要将测试连接指向开发库。**
 
-## 练习 2　邮箱注册
+## 下一步
 
-先读 main.go，查看 config 和 database 如何初始化，以及用户模块如何组装。再沿着请求经过的各层补全 TODO。
-
-| 文件 | 练习 |
-| --- | --- |
-| router/router.go | 注册 POST /api/v1/register |
-| handler/user_dto.go、dto/error.go | 设计输入、输出和公共错误格式 |
-| handler/user.go | 绑定请求、校验参数、返回响应 |
-| service/user.go | 处理注册规则和事务 |
-| repository/user.go | 用 GORM 访问用户表 |
-
-可以先验证一次正常注册，再测试重复邮箱、无效输入和默认账本创建失败时的回滚。
-
-## 练习 3　完成一次记账
-
-每次只做一个操作，按 repository、service、handler、router 的顺序打通并测试。middleware/ 留给登录校验。
-
-- [ ] 登录、退出、修改密码。退出后旧会话不能继续访问账本。
-- [ ] 创建、切换、重命名和删除空账本。用两个用户验证相互不能读写。
-- [ ] 准备预设分类，完成账单增删改查，检查收支类型与分类是否一致。
-- [ ] 在 web/ 自行创建页面，先做到能在浏览器记一笔、刷新后查到、修改后金额正确。
-
-## 练习 4　PC 端工作区
-
-先完成账单页和概览页。账本、分类可以先用弹窗管理。
-
-- [ ] 账单表格支持日期、分类、金额、收支和关键词组合筛选，切换排序后分页稳定。
-- [ ] 导出 CSV，检查导出内容覆盖所有符合筛选条件的页。
-- [ ] 批量改分类或删除，选中其他用户的账单时整批拒绝。
-- [ ] 月度概览展示收入、支出、结余和笔数，再画趋势图与分类占比图。
-- [ ] 增加自定义分类，确认不会影响其他用户的分类列表。
-
-完成以上内容后再考虑管理后台、访客体验、性能测试和部署。微信、资产负债、资金账户和二级分类暂不纳入范围。
+优先验证从浏览器登录、记账到重新登录后查回同一笔账单的完整流程。具体任务和验收条件见[开发路线](docs/roadmap.md)。

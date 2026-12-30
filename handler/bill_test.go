@@ -46,6 +46,57 @@ func (s *listBillsStore) CategoryStatistics(_ context.Context, userID, bookID ui
 	return nil, nil
 }
 
+func (s *listBillsStore) TrendStatistics(_ context.Context, userID, bookID uint, start, end string, daily bool) ([]model.TrendPoint, error) {
+	s.calls++
+	if userID != 7 || end != "2024-03-01" || bookID == 24 {
+		return nil, errors.New("internal database error")
+	}
+	if bookID != 21 {
+		return nil, nil
+	}
+	if daily {
+		return []model.TrendPoint{{Date: "2024-02-29", Income: 500}}, nil
+	}
+	return []model.TrendPoint{{Date: start[:7], Expense: 200}}, nil
+}
+
+func TestTrendStatisticsHTTP(t *testing.T) {
+	store := &listBillsStore{}
+	h := handler.NewBillHandler(service.NewBillService(store, store, nil))
+	r := gin.New()
+	r.GET("/books/:id/statistics/trend", func(c *gin.Context) {
+		c.Set("user", &model.User{ID: 7})
+	}, h.TrendStatistics)
+	for _, tc := range []struct {
+		id, query string
+		status    int
+		body      string
+	}{
+		{"21", "month=2024-02", 200, `[{"date":"2023-09","income":0,"expense":200}`},
+		{"21", "month=2024-02&range=12", 200, `[{"date":"2023-03","income":0,"expense":200}`},
+		{"21", "month=2024-02&range=0", 200, `{"date":"2024-02-29","income":500,"expense":0}]`},
+		{"22", "month=2024-02&range=6", 200, `[{"date":"2023-09","income":0,"expense":0}`},
+		{"23", "month=2024-02", 404, "账本不存在"},
+		{"24", "month=2024-02", 500, "账单操作失败"},
+		{"0", "month=2024-02", 400, "账本编号无效"},
+		{"21", "range=6", 400, "日期格式错误"},
+		{"21", "month=2024-2", 400, "日期格式错误"},
+		{"21", "month=2024-02&range=", 400, "趋势范围"},
+		{"21", "month=2024-02&range=abc", 400, "趋势范围"},
+		{"21", "month=2024-02&range=-1", 400, "趋势范围"},
+		{"21", "month=2024-02&range=3", 400, "趋势范围"},
+	} {
+		before := store.calls
+		w := httptest.NewRecorder()
+		path := "/books/" + tc.id + "/statistics/trend?user_id=8&" + tc.query
+		r.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		if w.Code != tc.status || !strings.Contains(w.Body.String(), tc.body) ||
+			strings.Contains(w.Body.String(), "internal database error") || (tc.status == 400 && store.calls != before) {
+			t.Fatalf("%s: %d %s", path, w.Code, w.Body.String())
+		}
+	}
+}
+
 func TestCategoryStatisticsHTTP(t *testing.T) {
 	store := &listBillsStore{}
 	h := handler.NewBillHandler(service.NewBillService(store, store, nil))

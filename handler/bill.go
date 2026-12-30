@@ -176,10 +176,29 @@ func (h *BillHandler) CategoryStatistics(c *gin.Context) {
 	c.JSON(http.StatusOK, stats)
 }
 
+func (h *BillHandler) TrendStatistics(c *gin.Context) {
+	userID, bookID, ok := statisticsIDs(c)
+	if !ok {
+		return
+	}
+	months, err := strconv.Atoi(c.DefaultQuery("range", "6"))
+	if err != nil {
+		billWriteError(c, service.ErrInvalidTrendRange)
+		return
+	}
+	points, err := h.bills.TrendStatistics(c.Request.Context(), userID, bookID, c.Query("month"), months)
+	if err != nil {
+		billWriteError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, points)
+}
+
 func billWriteError(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, service.ErrInvalidAmount), errors.Is(err, service.ErrInvalidBillType),
-		errors.Is(err, service.ErrInvalidDate), errors.Is(err, service.ErrCategoryTypeMismatch):
+		errors.Is(err, service.ErrInvalidDate), errors.Is(err, service.ErrInvalidTrendRange),
+		errors.Is(err, service.ErrCategoryTypeMismatch):
 		c.JSON(http.StatusBadRequest, dto.ErrorResponse{Message: err.Error()})
 	case errors.Is(err, service.ErrBookNotFound), errors.Is(err, service.ErrCategoryNotFound),
 		errors.Is(err, service.ErrBillNotFound):

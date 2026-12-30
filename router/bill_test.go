@@ -10,6 +10,75 @@ import (
 	"pg002/model"
 )
 
+func TestTrendStatisticsIsolation(t *testing.T) {
+	r, db := newTestRouter(t)
+	userID, cookie := registerAndLogin(t, r)
+	_, otherCookie := registerAndLogin(t, r)
+	var book model.Book
+	if err := db.Where("user_id = ?", userID).First(&book).Error; err != nil {
+		t.Fatal(err)
+	}
+	secondBook := model.Book{UserID: userID, Name: "旅行"}
+	if err := db.Create(&secondBook).Error; err != nil {
+		t.Fatal(err)
+	}
+	categories := []model.Category{
+		{UserID: &userID, Name: "工资", Type: 1},
+		{UserID: &userID, Name: "午餐", Type: 2},
+	}
+	if err := db.Create(&categories).Error; err != nil {
+		t.Fatal(err)
+	}
+	income, expense := categories[0].ID, categories[1].ID
+	rows := []model.Bill{
+		{BookID: book.ID, CategoryID: expense, Type: 2, Amount: 800, Date: "2023-08-31"},
+		{BookID: book.ID, CategoryID: income, Type: 1, Amount: 400, Date: "2023-09-01"},
+		{BookID: book.ID, CategoryID: expense, Type: 2, Amount: 125, Date: "2023-12-31"},
+		{BookID: book.ID, CategoryID: income, Type: 1, Amount: 5000, Date: "2024-02-01"},
+		{BookID: book.ID, CategoryID: expense, Type: 2, Amount: 100, Date: "2024-02-01"},
+		{BookID: book.ID, CategoryID: expense, Type: 2, Amount: 250, Date: "2024-02-01"},
+		{BookID: book.ID, CategoryID: expense, Type: 2, Amount: 75, Date: "2024-02-29"},
+		{BookID: book.ID, CategoryID: income, Type: 1, Amount: 900, Date: "2024-03-01"},
+		{BookID: secondBook.ID, CategoryID: income, Type: 1, Amount: 999, Date: "2024-02-01"},
+	}
+	if err := db.Create(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	path := fmt.Sprintf("books/%d/statistics/trend?user_id=%d&month=", book.ID, userID)
+	authRequest(t, r, "GET", path+"2024-02&range=6", otherCookie, 404)
+	authRequest(t, r, "GET", path+"2025-02&range=0", otherCookie, 404)
+
+	wantDaily := make([]model.TrendPoint, 29)
+	for i := range wantDaily {
+		wantDaily[i].Date = fmt.Sprintf("2024-02-%02d", i+1)
+	}
+	wantDaily[0].Income, wantDaily[0].Expense = 5000, 350
+	wantDaily[28].Expense = 75
+	wantMonthly := []model.TrendPoint{
+		{Date: "2023-09", Income: 400}, {Date: "2023-10"}, {Date: "2023-11"},
+		{Date: "2023-12", Expense: 125}, {Date: "2024-01"}, {Date: "2024-02", Income: 5000, Expense: 425},
+	}
+	wantYear := append([]model.TrendPoint{
+		{Date: "2023-03"}, {Date: "2023-04"}, {Date: "2023-05"},
+		{Date: "2023-06"}, {Date: "2023-07"}, {Date: "2023-08", Expense: 800},
+	}, wantMonthly...)
+	for query, want := range map[string][]model.TrendPoint{
+		"2024-02&range=0":  wantDaily,
+		"2024-02&range=6":  wantMonthly,
+		"2024-02&range=12": wantYear,
+		"2025-02": {
+			{Date: "2024-09"}, {Date: "2024-10"}, {Date: "2024-11"},
+			{Date: "2024-12"}, {Date: "2025-01"}, {Date: "2025-02"},
+		},
+	} {
+		w := authRequest(t, r, "GET", path+query, cookie, 200)
+		var got []model.TrendPoint
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || !slices.Equal(got, want) {
+			t.Fatalf("%s 应为 %+v，实际为 %s", query, want, w.Body.String())
+		}
+	}
+}
+
 func TestMonthlyStatisticsIsolation(t *testing.T) {
 	r, db := newTestRouter(t)
 	userID, cookie := registerAndLogin(t, r)

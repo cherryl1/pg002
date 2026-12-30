@@ -36,6 +36,7 @@ func New(
 			protected.GET("/books/:id/bills", billHandler.List)
 			protected.GET("/books/:id/statistics/monthly", billHandler.MonthlyStatistics)
 			protected.GET("/books/:id/statistics/categories", billHandler.CategoryStatistics)
+			protected.GET("/books/:id/statistics/trend", billHandler.TrendStatistics)
 			protected.PATCH("/books/:id", bookHandler.Rename)
 			protected.DELETE("/books/:id", bookHandler.Delete)
 			protected.GET("/categories", categoryHandler.List)

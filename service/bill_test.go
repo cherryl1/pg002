@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 
 	"pg002/model"
@@ -14,6 +15,8 @@ import (
 
 // 用户 7 有账本 21，可使用支出分类 1 和收入分类 2。
 type billStore struct {
+	trend                           []model.TrendPoint
+	daily                           bool
 	groups                          []model.CategoryStatistics
 	stats                           model.MonthlyStatistics
 	statsErr                        error
@@ -50,6 +53,107 @@ func (s *billStore) CategoryStatistics(_ context.Context, userID, bookID uint, s
 		return nil, nil
 	}
 	return s.groups, s.statsErr
+}
+
+func (s *billStore) TrendStatistics(_ context.Context, userID, bookID uint, start, end string, daily bool) ([]model.TrendPoint, error) {
+	s.statsCalls++
+	s.start, s.end, s.daily = start, end, daily
+	if userID != 7 || bookID != 21 {
+		return nil, nil
+	}
+	return s.trend, s.statsErr
+}
+
+func TestTrendStatisticsMonthly(t *testing.T) {
+	s := &billStore{trend: []model.TrendPoint{
+		{Date: "2024-02", Expense: 20},
+		{Date: "2023-09", Income: 500},
+		{Date: "2023-12", Income: 100, Expense: 75},
+	}}
+	got, err := service.NewBillService(s, s, nil).TrendStatistics(t.Context(), 7, 21, "2024-02", 6)
+	want := []model.TrendPoint{
+		{Date: "2023-09", Income: 500}, {Date: "2023-10"}, {Date: "2023-11"},
+		{Date: "2023-12", Income: 100, Expense: 75}, {Date: "2024-01"}, {Date: "2024-02", Expense: 20},
+	}
+	if err != nil || !slices.Equal(got, want) {
+		t.Fatalf("跨年趋势 = %+v, err = %v", got, err)
+	}
+	if s.statsCalls != 1 || s.bookChecks != 0 || s.daily || s.start != "2023-09-01" || s.end != "2024-03-01" {
+		t.Fatalf("月趋势查询参数或调用次数错误: %+v", s)
+	}
+}
+
+func TestTrendStatisticsDaily(t *testing.T) {
+	for _, tc := range []struct {
+		month, end string
+		days       int
+	}{
+		{"2024-02", "2024-03-01", 29},
+		{"2025-02", "2025-03-01", 28},
+		{"2026-04", "2026-05-01", 30},
+		{"2026-12", "2027-01-01", 31},
+	} {
+		t.Run(tc.month, func(t *testing.T) {
+			last := model.TrendPoint{Date: fmt.Sprintf("%s-%d", tc.month, tc.days), Income: 250, Expense: 50}
+			s := &billStore{trend: []model.TrendPoint{last}}
+			got, err := service.NewBillService(s, s, nil).TrendStatistics(t.Context(), 7, 21, tc.month, 0)
+			if err != nil || len(got) != tc.days || !s.daily || s.start != tc.month+"-01" || s.end != tc.end {
+				t.Fatalf("日趋势共 %d 天，查询参数 %+v, err = %v", len(got), s, err)
+			}
+			for i, point := range got {
+				want := model.TrendPoint{Date: fmt.Sprintf("%s-%02d", tc.month, i+1)}
+				if i == tc.days-1 {
+					want = last
+				}
+				if point != want {
+					t.Fatalf("第 %d 天期望 %+v，得到 %+v", i+1, want, point)
+				}
+			}
+		})
+	}
+}
+
+func TestTrendStatisticsEmptyYear(t *testing.T) {
+	s := &billStore{}
+	got, err := service.NewBillService(s, s, nil).TrendStatistics(t.Context(), 7, 21, "2026-12", 12)
+	if err != nil || len(got) != 12 || s.daily || s.start != "2026-01-01" || s.end != "2027-01-01" ||
+		s.statsCalls != 1 || s.bookChecks != 1 {
+		t.Fatalf("空账本趋势异常: %+v, store = %+v, err = %v", got, s, err)
+	}
+	for i, point := range got {
+		if point != (model.TrendPoint{Date: fmt.Sprintf("2026-%02d", i+1)}) {
+			t.Fatalf("第 %d 月应补零，得到 %+v", i+1, point)
+		}
+	}
+}
+
+func TestTrendStatisticsErrors(t *testing.T) {
+	dbErr := errors.New("数据库异常")
+	for _, tc := range []struct {
+		name          string
+		month         string
+		months        int
+		bookID        uint
+		store         billStore
+		wantErr       error
+		calls, checks int
+	}{
+		{"无效月份", "2026-13", 6, 21, billStore{}, service.ErrInvalidDate, 0, 0},
+		{"起点越界", "1000-01", 12, 21, billStore{}, service.ErrInvalidDate, 0, 0},
+		{"终点越界", "9999-12", 0, 21, billStore{}, service.ErrInvalidDate, 0, 0},
+		{"无效范围", "2026-12", 3, 21, billStore{}, service.ErrInvalidTrendRange, 0, 0},
+		{"无权访问", "2026-12", 6, 22, billStore{}, service.ErrBookNotFound, 1, 1},
+		{"统计失败", "2026-12", 0, 21, billStore{statsErr: dbErr}, dbErr, 1, 0},
+		{"归属查询失败", "2026-12", 12, 21, billStore{bookErr: dbErr}, dbErr, 1, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &tc.store
+			got, err := service.NewBillService(s, s, nil).TrendStatistics(t.Context(), 7, tc.bookID, tc.month, tc.months)
+			if got != nil || !errors.Is(err, tc.wantErr) || s.statsCalls != tc.calls || s.bookChecks != tc.checks {
+				t.Fatalf("结果 %+v, err = %v, 统计 %d 次，归属检查 %d 次", got, err, s.statsCalls, s.bookChecks)
+			}
+		})
+	}
 }
 
 func TestCategoryStatistics(t *testing.T) {
