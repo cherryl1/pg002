@@ -69,6 +69,7 @@ func TestUnauthenticated(t *testing.T) {
 	)
 	for _, cookie := range []*http.Cookie{nil, {Name: "session", Value: ""}} {
 		authRequest(t, r, "GET", "me", cookie, 401)
+		authRequest(t, r, "PATCH", "me", cookie, 401)
 		authRequest(t, r, "POST", "logout", cookie, 401)
 		authRequest(t, r, "PUT", "password", cookie, 401)
 		authRequest(t, r, "POST", "books", cookie, 401)
@@ -80,6 +81,9 @@ func TestUnauthenticated(t *testing.T) {
 		authRequest(t, r, "PATCH", "books/3", cookie, 401)
 		authRequest(t, r, "DELETE", "books/3", cookie, 401)
 		authRequest(t, r, "GET", "categories", cookie, 401)
+		authRequest(t, r, "POST", "categories", cookie, 401)
+		authRequest(t, r, "PATCH", "categories/1", cookie, 401)
+		authRequest(t, r, "DELETE", "categories/1", cookie, 401)
 		authRequest(t, r, "POST", "bills", cookie, 401)
 		authRequest(t, r, "PUT", "bills/42", cookie, 401)
 		authRequest(t, r, "DELETE", "bills/42", cookie, 401)
@@ -115,6 +119,29 @@ func newTestRouter(t *testing.T) (http.Handler, *gorm.DB) {
 		handler.NewBillHandler(billService),
 	)
 	return r, db
+}
+
+func TestUpdateNicknameIsolation(t *testing.T) {
+	r, _ := newTestRouter(t)
+	id, a := registerAndLogin(t, r)
+	otherID, b := registerAndLogin(t, r)
+	body := fmt.Sprintf(`{"nickname":"  小樱  ","user_id":%d,"email":"other@example.com","disabled":true}`, otherID)
+	for range 2 {
+		requestJSON(t, r, "PATCH", "me", a, body, 204)
+	}
+	for _, invalid := range []string{`{}`, `{"nickname":"   "}`, fmt.Sprintf(`{"nickname":%q}`, strings.Repeat("字", 21))} {
+		requestJSON(t, r, "PATCH", "me", a, invalid, 400)
+	}
+	check := func(cookie *http.Cookie, wantID uint, wantName string) {
+		t.Helper()
+		w := authRequest(t, r, "GET", "me", cookie, 200)
+		var got handler.UserResponse
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || got.ID != wantID || got.Nickname != wantName || got.Email == "other@example.com" {
+			t.Fatalf("修改昵称后用户信息异常: %s", w.Body.String())
+		}
+	}
+	check(a, id, "小樱")
+	check(b, otherID, "小明")
 }
 
 func TestAuth(t *testing.T) {

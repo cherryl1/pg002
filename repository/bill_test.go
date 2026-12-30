@@ -53,7 +53,9 @@ func TestBillPageQueries(t *testing.T) {
 		}
 		for _, condition := range []string{
 			"bills.type = 2", "bills.category_id = 3", "bills.date >= '2026-12-01'", "bills.date <= '2026-12-31'",
-			"bills.amount >= 0", "bills.amount <= 5000", "bills.remark LIKE '%午饭50!%!_!!%' ESCAPE '!'",
+			"bills.amount >= 0", "bills.amount <= 5000",
+			"INNER JOIN categories ON bills.category_id = categories.id",
+			"(bills.remark LIKE '%午饭50!%!_!!%' ESCAPE '!' OR categories.name LIKE '%午饭50!%!_!!%' ESCAPE '!')",
 		} {
 			if !strings.Contains(sql, condition) {
 				t.Fatalf("缺少筛选条件 %s: %s", condition, sql)
@@ -71,6 +73,16 @@ func TestBillPageQueries(t *testing.T) {
 	}
 	if strings.Contains(queries[0], "bills.amount") || strings.Contains(queries[0], "bills.type") {
 		t.Fatalf("未传筛选参数时意外限定了金额或收支: %s", queries[0])
+	}
+	queries = nil
+	_, _, err = repo.ListByBookID(t.Context(), 7, 21, model.BillQuery{Page: 1, PageSize: 10, Keyword: "  \t "})
+	if err != nil || len(queries) != 2 {
+		t.Fatalf("空白关键词查询异常: %v %v", err, queries)
+	}
+	for _, sql := range queries {
+		if strings.Contains(sql, "JOIN categories") || strings.Contains(sql, "LIKE") {
+			t.Fatalf("空白关键词不应关联分类或筛选备注: %s", sql)
+		}
 	}
 	for _, tc := range []struct{ sort, order, want string }{
 		{"date", "asc", "bills.date ASC, bills.id ASC"},

@@ -19,6 +19,11 @@ func (r *UserRepo) FindByEmail(ctx context.Context, email string) (model.User, e
 	return gorm.G[model.User](r.db).Where("email = ?", email).First(ctx)
 }
 
+func (r *UserRepo) UpdateNickname(ctx context.Context, userID uint, nickname string) error {
+	return r.db.WithContext(ctx).Model(&model.User{}).
+		Where("id = ?", userID).Update("nickname", nickname).Error
+}
+
 func (r *UserRepo) CreateWithBook(ctx context.Context, user *model.User, name string) error {
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Create(user).Error; err != nil {

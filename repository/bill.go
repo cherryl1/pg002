@@ -70,9 +70,18 @@ func (r *BillRepo) ListByBookID(
 		query = query.Where("bills.amount <= ?", *q.MaxAmount)
 	}
 	if keyword := strings.TrimSpace(q.Keyword); keyword != "" {
-		// 将用户输入的 % 和 _ 作为普通字符匹配。
-		keyword = strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(keyword)
-		query = query.Where("bills.remark LIKE ? ESCAPE '!'", "%"+keyword+"%")
+		keyword = strings.NewReplacer(
+			"!", "!!", "%", "!%", "_", "!_",
+		).Replace(keyword)
+
+		pattern := "%" + keyword + "%"
+
+		query = query.
+			Joins("INNER JOIN categories ON bills.category_id = categories.id").
+			Where(
+				"(bills.remark LIKE ? ESCAPE '!' OR categories.name LIKE ? ESCAPE '!')",
+				pattern, pattern,
+			)
 	}
 
 	query = query.Session(&gorm.Session{})

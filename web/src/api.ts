@@ -1,277 +1,243 @@
-import { computed, ref } from "vue";
-export interface Bill {
-  id: number;
-  book_id: number;
-  category_id: number;
-  type: number;
-  amount: number;
-  date: string;
-  remark: string;
+import { computed, ref, shallowRef, watch } from "vue";
+import { type Account, type Bill, type Category, toast } from "./shared";
+import * as local from "./demo";
+export { iso, month, offset, money, notice, toast, type Bill } from "./shared";
+
+type Identity = Pick<Account, "id" | "email" | "nickname">;
+type Book = Account["books"][number];
+export type BillPage = {
+  items: Bill[];
+  total: number;
+  page: number;
+  page_size: number;
+};
+export const isDemo = new URLSearchParams(location.search).get("demo") === "1";
+const online = ref<Account>();
+export const user = computed(() => (isDemo ? local.user.value : online.value!));
+export const book = computed(() =>
+  user.value?.books.find((b) => b.id === user.value.current)!,
+);
+// 仅本地演示保留完整账单集，在线明细和统计分别向后端查询。
+export const bills = computed(() =>
+  isDemo && user.value ? local.bills.value : [],
+);
+export const cat = (id: number) =>
+  user.value?.categories.find((c) => c.id === id);
+const revision = ref(0);
+
+class HttpError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
 }
-export interface Category {
-  id: number;
-  name: string;
-  type: number;
-  user_id: number | null;
+export function message(error: unknown) {
+  return error instanceof HttpError
+    ? error.message
+    : "请求失败，请检查后端服务和网络连接";
 }
-interface Account {
-  id: number;
-  email: string;
-  nickname: string;
-  hash: string;
-  current: number;
-  books: { id: number; name: string; remark: string }[];
-  categories: Category[];
-  bills: Bill[];
-}
-export const iso = (d = new Date()) =>
-  [
-    d.getFullYear(),
-    String(d.getMonth() + 1).padStart(2, "0"),
-    String(d.getDate()).padStart(2, "0"),
-  ].join("-");
-export const offset = (m: string, n: number) =>
-  iso(new Date(+m.slice(0, 4), +m.slice(5) - 1 + n, 1)).slice(0, 7);
-export const money = (v: number) =>
-  (v / 100).toLocaleString("zh-CN", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
+
+export async function request<T>(
+  path: string,
+  method = "GET",
+  body?: object,
+  signal?: AbortSignal,
+): Promise<T> {
+  const owner = online.value;
+  const res = await fetch("/api/v1" + path, {
+    method,
+    signal,
+    credentials: "same-origin",
+    cache: "no-store",
+    ...(body && {
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
   });
-export const month = ref(iso().slice(0, 7));
-function account(
-  id: number,
-  email: string,
-  nickname: string,
-  hash: string,
-): Account {
-  return {
-    id,
-    email,
-    nickname,
-    hash,
-    current: 1,
-    books: [{ id: 1, name: "日常账本", remark: "" }],
-    categories:
-      "餐饮美食 购物消费 交通出行 居家生活 休闲娱乐 医疗健康 其他支出 工资薪金 兼职副业 投资收益 其他收入"
-        .split(" ")
-        .map((name, i) => ({
-          id: i + 1,
-          name,
-          user_id: null,
-          type: i < 7 ? 2 : 1,
-        })),
+  if (!res.ok) {
+    const detail = await res.json().catch(() => null);
+    if (
+      res.status === 401 &&
+      owner &&
+      online.value === owner &&
+      !signal?.aborted
+    ) {
+      online.value = undefined;
+      toast("登录已过期，请重新登录");
+    }
+    throw new HttpError(
+      res.status,
+      detail?.message || detail?.error || "服务暂时不可用，请检查 Go API",
+    );
+  }
+  if (res.status === 204) return undefined as T;
+  return res.json();
+}
+
+async function loadAccount(identity: Identity) {
+  const [books, categories] = await Promise.all([
+    request<Book[]>("/books"),
+    request<Category[]>("/categories"),
+  ]);
+  if (!books.length) throw new HttpError(500, "没有可用账本，请重新加载");
+  let current = books[0].id;
+  try {
+    const selected = Number(
+      sessionStorage.getItem("qingzhang.book." + identity.id),
+    );
+    if (books.some((b) => b.id === selected)) current = selected;
+  } catch {
+    // 禁用浏览器存储时仍可使用在线账本。
+  }
+  online.value = {
+    ...identity,
+    books,
+    categories,
+    current,
     bills: [],
   };
 }
-function demo() {
-  const a = account(1, "demo@example.com", "林小满", "");
-  a.books.push({ id: 2, name: "旅行账本", remark: "" });
-  const notes = [
-    "工作餐",
-    "换季添衣",
-    "地铁充值",
-    "水电燃气费",
-    "周末电影",
-    "药店购药",
-    "朋友生日礼物",
-    "月度工资",
-    "设计稿费",
-    "基金分红",
-  ];
-  for (let k = 12; k >= 0; k--) {
-    const m = offset(month.value, -k),
-      last = k ? 28 : new Date().getDate();
-    function add(day: number, c: number, v: number, r = notes[c - 1]!) {
-      a.bills.push({
-        id: a.bills.length + 1,
-        book_id: 1,
-        type: c >= 8 ? 1 : 2,
-        category_id: c,
-        date: m + "-" + String(Math.max(1, day)).padStart(2, "0"),
-        amount: Math.round(v * 100),
-        remark: r,
-      });
-    }
-    const income = [15860, 12700, 16900, 10300, 14100, 9600, 11800],
-      expense = [1, 0.72, 1.34, 0.85, 1.12, 0.54, 0.94];
-    add(Math.min(last, 5), 8, income[k % 7]! - 2360);
-    add(Math.min(last, 11), 9, 2360);
-    for (let i = 0; i < 39 + (k % 6); i++) {
-      const c = [1, 2, 3, 1, 4, 1, 5, 2, 3, 1, 6, 4, 1, 7][i % 14]!;
-      add(
-        1 + (i % Math.max(1, last - 2)),
-        c,
-        ([98, 175, 119, 154, 128, 79, 48][c - 1]! + ((i * 13) % 67)) *
-          expense[k % 7]!,
-        c === 1 ? ["超市采购", "同事聚餐", "家庭晚餐"][i % 3] : undefined,
-      );
-    }
-    add(last - 1, 5, 68, "电影票");
-    add(last - 1, 2, 299, "运动鞋");
-    add(last, 9, 820, "插画稿费");
-    add(last, 3, 26.5, "打车上班");
-    add(last, 1, 38, "午餐 · 日式拉面");
-  }
-  return a;
-}
-const key = "qingzhang.v1";
-const db = ref<{ session: number; users: Account[] }>({
-  session: 0,
-  users: [],
-});
-export const user = computed(() =>
-  db.value.users.find((a) => a.id === db.value.session)!,
-);
-export const book = computed(() =>
-  user.value.books.find((b) => b.id === user.value.current)!,
-);
-export const bills = computed(() =>
-  user.value.bills
-    .filter((b) => b.book_id === book.value.id)
-    .sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id),
-);
-export const cat = (id: number) =>
-  user.value.categories.find((c) => c.id === id)!;
-export const notice = ref("");
-let timer: number;
-export function toast(s: string) {
-  notice.value = s;
-  clearTimeout(timer);
-  timer = window.setTimeout(() => (notice.value = ""), 2800);
-}
-export function init() {
-  const data = localStorage.getItem(key);
-  db.value = data ? JSON.parse(data) : { session: 1, users: [demo()] };
-}
-function commit(edit: (a: Account) => void) {
-  const before = JSON.stringify(db.value);
+export async function init() {
+  if (isDemo) return local.init();
   try {
-    edit(user.value);
-    localStorage.setItem(key, JSON.stringify(db.value));
-    return true;
+    await loadAccount(await request<Identity>("/me"));
   } catch (e) {
-    db.value = JSON.parse(before);
-    toast(
-      e instanceof Error && !(e instanceof DOMException)
-        ? e.message
-        : "无法保存，请检查浏览器存储空间",
-    );
-    return false;
+    if (!(e instanceof HttpError && e.status === 401)) throw e;
+    online.value = undefined;
   }
 }
-const next = (list: { id: number }[]) =>
-  list.reduce((n, b) => Math.max(n, b.id + 1), 1);
-function check(ok: unknown, message: string) {
-  if (!ok) throw Error(message);
+
+// 账本、月份、筛选条件或页码改变时取消旧请求，防止旧响应覆盖当前页面。
+export function useResource<T>(
+  key: () => string,
+  load: (key: string, signal: AbortSignal) => Promise<T>,
+  delay = 0,
+) {
+  const data = shallowRef<T>();
+  const error = ref("");
+  const reload = ref(0);
+  watch(
+    [key, revision, reload],
+    ([value], _, cleanup) => {
+      if (isDemo || !value) return;
+      const controller = new AbortController();
+      data.value = undefined;
+      error.value = "";
+      const timer = window.setTimeout(async () => {
+        try {
+          const result = await load(value, controller.signal);
+          if (!controller.signal.aborted) data.value = result;
+        } catch (e) {
+          if (!controller.signal.aborted) error.value = message(e);
+        }
+      }, delay);
+      cleanup(() => {
+        clearTimeout(timer);
+        controller.abort();
+      });
+    },
+    { immediate: true },
+  );
+  return { data, error, retry: () => reload.value++ };
 }
-async function digest(s: string) {
-  return Array.from(
-    new Uint8Array(
-      await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s)),
-    ),
-  ).join("-");
-}
-export const api = {
+
+const remote = {
   async login(email: string, password: string, nickname?: string) {
-    email = email.trim().toLowerCase();
-    const hash = await digest(email + password);
-    return commit(() => {
-      let a = db.value.users.find((u) => u.email === email);
-      if (nickname !== undefined) {
-        check(!a, "邮箱已注册");
-        check(nickname.trim(), "请输入昵称");
-        a = account(next(db.value.users), email, nickname.trim(), hash);
-        db.value.users.push(a);
-      } else check(a && a.hash === hash, "邮箱或密码错误");
-      db.value.session = a!.id;
-    });
+    const credentials = { email: email.trim(), password };
+    if (nickname !== undefined) {
+      await request("/register", "POST", { ...credentials, nickname });
+    }
+    try {
+      await loadAccount(await request<Identity>("/login", "POST", credentials));
+    } catch (e) {
+      if (nickname !== undefined)
+        throw new HttpError(500, "账号已创建，请切换到登录或刷新页面重试");
+      throw e;
+    }
+    return true;
   },
-  session: (id: 0 | 1) => commit(() => (db.value.session = id)),
+  async session(id: 0 | 1) {
+    if (id === 1) return false;
+    await request("/logout", "POST");
+    online.value = undefined;
+    return true;
+  },
   async profile(name: string, old: string, password: string) {
-    const current = await digest(user.value.email + old),
-      hash = await digest(user.value.email + password);
-    return commit((a) => {
-      check(name.trim(), "请输入昵称");
-      if (password) {
-        check(a.hash === current, "原密码错误");
-        a.hash = hash;
-      }
-      a.nickname = name.trim();
-    });
-  },
-  switchBook: (id: number) =>
-    commit((a) => {
-      check(
-        a.books.some((b) => b.id === id),
-        "账本不存在",
-      );
-      a.current = id;
-    }),
-  save: (b: Bill) =>
-    commit((a) => {
-      check(
-        b.amount > 0 &&
-          Number.isSafeInteger(b.amount) &&
-          b.date &&
-          cat(b.category_id)?.type === b.type &&
-          b.book_id === a.current,
-        "请检查金额、日期和分类",
-      );
-      if (b.id) {
-        const old = bills.value.find((v) => v.id === b.id);
-        check(old, "账单不存在");
-        Object.assign(old!, b);
-      } else a.bills.push({ ...b, id: next(a.bills) });
-    }),
-  batch: (ids: number[], category?: number) =>
-    commit((a) => {
-      const rows = bills.value.filter((b) => ids.includes(b.id));
-      check(rows.length === ids.length && ids.length, "账单不存在");
-      if (category) {
-        check(
-          rows.every((b) => b.type === cat(category)?.type),
-          "请选择相同收支类型的账单",
-        );
-        rows.forEach((b) => (b.category_id = category));
-      } else a.bills = a.bills.filter((b) => !ids.includes(b.id));
-    }),
-  rename: (isBook: boolean, id: number, name: string, type: number) =>
-    commit((a) => {
-      name = name.trim();
-      const list = isBook
-        ? a.books
-        : a.categories.filter((c) => c.type === type);
-      check(
-        name && !list.some((x) => x.name === name && x.id !== id),
-        "名称不能为空或重复",
-      );
-      if (id) {
-        const item = list.find((x) => x.id === id);
-        check(
-          item && (!("user_id" in item) || item.user_id),
-          "仅可修改自定义分类或已有账本",
-        );
-        item!.name = name;
-      } else if (isBook) a.books.push({ id: next(a.books), name, remark: "" });
-      else
-        a.categories.push({
-          id: next(a.categories),
-          type,
-          name,
-          user_id: a.id,
+    const current = user.value;
+    const renamed = name.trim() !== current.nickname;
+    if (renamed) {
+      await request("/me", "PATCH", { nickname: name.trim() });
+      current.nickname = name.trim();
+    }
+    if (password) {
+      try {
+        await request("/password", "PUT", {
+          old_password: old,
+          new_password: password,
         });
-    }),
-  remove: (isBook: boolean, id: number) =>
-    commit((a) => {
-      if (isBook) {
-        check(a.books.length > 1, "请至少保留一个账本");
-        check(!a.bills.some((b) => b.book_id === id), "仅可删除空账本");
-        a.books = a.books.filter((b) => b.id !== id);
-        if (a.current === id) a.current = a.books[0]!.id;
-      } else {
-        check(cat(id)?.user_id, "预设分类不可删除");
-        check(!a.bills.some((b) => b.category_id === id), "已有账单使用该分类");
-        a.categories = a.categories.filter((c) => c.id !== id);
+      } catch (e) {
+        if (renamed)
+          throw new HttpError(400, "昵称已保存，修改密码失败。" + message(e));
+        throw e;
       }
-    }),
+      online.value = undefined;
+    }
+    return true;
+  },
+  switchBook(id: number) {
+    if (!user.value.books.some((b) => b.id === id)) return false;
+    user.value.current = id;
+    try {
+      sessionStorage.setItem("qingzhang.book." + user.value.id, String(id));
+    } catch {
+      // 记忆当前选择失败不影响本次切换。
+    }
+    return true;
+  },
+  async save(b: Bill) {
+    const { id, ...body } = b;
+    await request(id ? "/bills/" + id : "/bills", id ? "PUT" : "POST", body);
+    revision.value++;
+    return true;
+  },
+  async batch(ids: number[], category?: number) {
+    if (ids.length !== 1 || category !== undefined)
+      throw new HttpError(400, "暂不支持批量操作");
+    await request("/bills/" + ids[0], "DELETE");
+    revision.value++;
+    return true;
+  },
+  async rename(isBook: boolean, id: number, name: string, type: number) {
+    const owner = user.value;
+    const path = isBook ? "/books" : "/categories";
+    name = name.trim();
+    if (id) {
+      await request(path + "/" + id, "PATCH", { name });
+      const target = (isBook ? owner.books : owner.categories).find(
+        (item) => item.id === id,
+      );
+      if (target) target.name = name;
+    } else if (isBook) {
+      owner.books.push(await request<Book>(path, "POST", { name }));
+    } else {
+      owner.categories.push(
+        await request<Category>(path, "POST", { name, type }),
+      );
+    }
+    return true;
+  },
+  async remove(isBook: boolean, id: number) {
+    const owner = user.value;
+    await request((isBook ? "/books/" : "/categories/") + id, "DELETE");
+    if (isBook) {
+      owner.books = owner.books.filter((b) => b.id !== id);
+      if (owner.current === id) owner.current = owner.books[0].id;
+    } else {
+      owner.categories = owner.categories.filter((c) => c.id !== id);
+    }
+    return true;
+  },
 };
+
+export const api = isDemo ? local.api : remote;

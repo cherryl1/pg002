@@ -29,6 +29,7 @@ func New(
 		protected.Use(middleware.Auth(userService))
 		{
 			protected.GET("/me", userHandler.Me)
+			protected.PATCH("/me", userHandler.UpdateNickname)
 			protected.POST("/logout", userHandler.Logout)
 			protected.PUT("/password", userHandler.ChangePassword)
 			protected.POST("/books", bookHandler.Create)
@@ -40,6 +41,9 @@ func New(
 			protected.PATCH("/books/:id", bookHandler.Rename)
 			protected.DELETE("/books/:id", bookHandler.Delete)
 			protected.GET("/categories", categoryHandler.List)
+			protected.POST("/categories", categoryHandler.Create)
+			protected.PATCH("/categories/:id", categoryHandler.Rename)
+			protected.DELETE("/categories/:id", categoryHandler.Delete)
 			protected.POST("/bills", billHandler.Create)
 			protected.PUT("/bills/:id", billHandler.Update)
 			protected.DELETE("/bills/:id", billHandler.Delete)

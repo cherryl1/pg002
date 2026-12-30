@@ -31,6 +31,10 @@ func (h *UserHandler) Register(c *gin.Context) {
 		req.Nickname,
 	)
 	if err != nil {
+		if errors.Is(err, service.ErrInvalidNickname) {
+			c.JSON(http.StatusBadRequest, dto.ErrorResponse{Message: err.Error()})
+			return
+		}
 		if errors.Is(err, service.ErrEmailExists) {
 			c.JSON(http.StatusConflict, dto.ErrorResponse{Message: "邮箱已注册"})
 			return
@@ -108,6 +112,28 @@ func (h *UserHandler) Me(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, UserResponse{ID: user.ID, Email: user.Email, Nickname: user.Nickname})
+}
+
+func (h *UserHandler) UpdateNickname(c *gin.Context) {
+	user, ok := currentUser(c)
+	if !ok {
+		return
+	}
+	var req UpdateNicknameRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, dto.ErrorResponse{Message: "请求参数错误"})
+		return
+	}
+	err := h.users.UpdateNickname(c.Request.Context(), user.ID, req.Nickname)
+	if errors.Is(err, service.ErrInvalidNickname) {
+		c.JSON(http.StatusBadRequest, dto.ErrorResponse{Message: err.Error()})
+		return
+	}
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, dto.ErrorResponse{Message: "修改昵称失败"})
+		return
+	}
+	c.Status(http.StatusNoContent)
 }
 
 func (h *UserHandler) ChangePassword(c *gin.Context) {

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Pencil, Trash2, ArrowUpDown } from "lucide-vue-next";
-import { cat, money, type Bill } from "./api";
+import { cat, money, isDemo, type Bill } from "./api";
 import Badge from "./Badge.vue";
 defineProps<{
   rows: Bill[];
@@ -15,7 +15,7 @@ const selected = defineModel<number[]>({ default: () => [] });
   <table>
     <thead>
       <tr>
-        <th v-if="detail" class="w-12">
+        <th v-if="detail && isDemo" class="w-12">
           <input
             type="checkbox"
             aria-label="选择本页"
@@ -58,7 +58,7 @@ const selected = defineModel<number[]>({ default: () => [] });
         @click="$emit('edit', b)"
         class="cursor-pointer"
       >
-        <td v-if="detail" @click.stop>
+        <td v-if="detail && isDemo" @click.stop>
           <input
             type="checkbox"
             v-model="selected"
@@ -69,7 +69,7 @@ const selected = defineModel<number[]>({ default: () => [] });
         <td>
           <div class="flex gap-3 items-center">
             <Badge :id="b.category_id" /><b class="truncate">{{
-              cat(b.category_id).name
+              cat(b.category_id)?.name ?? "未知分类"
             }}</b>
           </div>
         </td>

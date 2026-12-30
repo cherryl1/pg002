@@ -21,7 +21,7 @@ erDiagram
 
 | 表与模型 | 字段 | 含义和限制 |
 | --- | --- | --- |
-| [users](../model/user.go) | `id`、`email`、`nickname` | ID 为主键，邮箱非空且唯一。昵称列长度为 50，注册接口最多接收 20 个字符 |
+| [users](../model/user.go) | `id`、`email`、`nickname` | ID 为主键，邮箱非空且唯一。昵称列长度为 50，注册和改名时去除首尾空白后最多保留 20 个字符 |
 | users | `password_hash`、`admin`、`disabled` | 密码以 bcrypt 哈希保存。登录和会话认证会检查禁用状态。当前未开放管理员操作接口 |
 | [sessions](../model/session.go) | `token_hash`、`user_id`、`expires_at` | 令牌的 SHA-256 十六进制摘要为主键。每次登录生成新会话，同一用户可以同时有多条记录 |
 | [books](../model/book.go) | `id`、`user_id`、`name`、`remark` | ID 为主键。同一用户下账本名唯一，服务层去除首尾空白后校验 1～100 个字符 |
@@ -53,6 +53,7 @@ erDiagram
 | [登录](../repository/user.go) | 锁定用户行，重新核对已验证的密码哈希和禁用状态，再插入会话 | 若校验期间发生改密或禁用，拒绝创建会话 |
 | [修改密码](../repository/user.go) | 按用户 ID 和原密码哈希更新，再删除该用户的全部会话 | 删除会话失败时恢复原密码 |
 | [删除账本](../repository/book.go) | 先锁用户行，再锁属于该用户的目标账本，检查剩余数量及是否有账单，最后删除 | 最后一个账本或非空账本返回 409 |
+| [删除分类](../repository/category.go) | 锁定当前用户的目标分类，用 `LIMIT 1` 检查是否被账单引用，再按所有者和分类 ID 删除 | 预设或不可访问的分类返回 404，已有账单引用时返回 409 |
 
 ## 查询示例与核对方法
 

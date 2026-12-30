@@ -2,7 +2,18 @@
 import { computed, reactive, ref, watch } from "vue";
 import { Download, ChevronLeft, ChevronRight } from "lucide-vue-next";
 import Rows from "./Rows.vue";
-import { user, bills, cat, toast, month } from "./api";
+import {
+  user,
+  bills,
+  cat,
+  toast,
+  month,
+  isDemo,
+  book,
+  useResource,
+  request,
+  type BillPage,
+} from "./api";
 const props = defineProps<{ monthly: boolean }>();
 const emit = defineEmits(["edit", "remove", "batch"]);
 const blank = {
@@ -36,9 +47,9 @@ const filtered = computed(() =>
         (!f.category || f.category === b.category_id) &&
         b.amount >= Math.round(+f.min * 100) &&
         (f.max === "" || b.amount <= Math.round(+f.max * 100)) &&
-        (b.remark + cat(b.category_id).name)
-          .toLowerCase()
-          .includes(f.q.trim().toLowerCase()),
+        [b.remark, cat(b.category_id)?.name ?? ""].some((s) =>
+          s.toLowerCase().includes(f.q.trim().toLowerCase()),
+        ),
     )
     .sort(
       (a, b) =>
@@ -48,8 +59,43 @@ const filtered = computed(() =>
           : a.amount - b.amount) || a.id - b.id),
     ),
 );
-const pages = computed(() =>
-  Math.max(1, Math.ceil(filtered.value.length / 10)),
+const endpoint = computed(() => {
+  if (isDemo || !book.value) return "";
+  const params = new URLSearchParams({
+    page: String(page.value),
+    page_size: "10",
+    sort: sort.value,
+    order: desc.value ? "desc" : "asc",
+  });
+  if (f.start) params.set("start_date", f.start);
+  if (f.end) params.set("end_date", f.end);
+  if (f.type) params.set("type", String(f.type));
+  if (f.category) params.set("category_id", String(f.category));
+  if (f.min !== "") params.set("min_amount", String(Math.round(+f.min * 100)));
+  if (f.max !== "") params.set("max_amount", String(Math.round(+f.max * 100)));
+  if (f.q.trim()) params.set("keyword", f.q.trim());
+  return "/books/" + book.value.id + "/bills?" + params.toString();
+});
+const {
+  data: result,
+  error,
+  retry,
+} = useResource(
+  () => endpoint.value,
+  (path, signal) => request<BillPage>(path, "GET", undefined, signal),
+  180,
+);
+const total = computed(() =>
+  isDemo ? filtered.value.length : (result.value?.total ?? 0),
+);
+const pages = computed(() => Math.max(1, Math.ceil(total.value / 10)));
+watch(result, (value) => {
+  if (value && page.value > pages.value) page.value = pages.value;
+});
+const rows = computed(() =>
+  isDemo
+    ? filtered.value.slice((page.value - 1) * 10, page.value * 10)
+    : (result.value?.items ?? []),
 );
 watch(f, () => {
   page.value = 1;
@@ -70,7 +116,7 @@ function download() {
     [
       b.date,
       b.type === 1 ? "收入" : "支出",
-      cat(b.category_id).name,
+      cat(b.category_id)?.name ?? "未知分类",
       (b.amount / 100).toFixed(2),
       b.remark,
     ]
@@ -136,10 +182,14 @@ function download() {
       </button>
     </div>
   </section>
-  <section>
+  <section v-if="error" class="empty">
+    {{ error }}<button class="link mx-auto" @click="retry">重试</button>
+  </section>
+  <section v-else-if="!isDemo && !result" class="empty">正在加载账单…</section>
+  <section v-else>
     <div class="bar p-5">
-      <b>共 {{ filtered.length }} 笔</b>
-      <div class="flex gap-4 items-center">
+      <b>共 {{ total }} 笔</b>
+      <div v-if="isDemo" class="flex gap-4 items-center">
         <template v-if="selected.length"
           >已选 {{ selected.length }} 笔<button
             class="link"
@@ -157,7 +207,7 @@ function download() {
     <Rows
       detail
       v-model="selected"
-      :rows="filtered.slice((page - 1) * 10, page * 10)"
+      :rows="rows"
       :sort="sort"
       :desc="desc"
       @sort="order"

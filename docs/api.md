@@ -50,10 +50,13 @@ Invoke-RestMethod -Method Post -Uri "$base/logout" -WebSession $session
 | POST | `/register` | `email`、`nickname`、`password` | 201，返回用户并创建默认账本，需另行登录 |
 | POST | `/login` | `email`、`password` | 200，返回用户并设置 Cookie |
 | GET | `/me` | 无 | 200，返回当前用户 |
+| PATCH | `/me` | `nickname` | 204，仅更新当前用户昵称，保留登录状态 |
 | POST | `/logout` | 无 | 204，退出当前设备 |
 | PUT | `/password` | `old_password`、`new_password` | 204，撤销全部会话，需重新登录 |
 
-用户响应包含 `id`、`email`、`nickname`。注册昵称最多 20 个字符，注册密码和新密码至少 8 个字符且不超过 72 字节。
+用户响应包含 `id`、`email`、`nickname`。注册和修改昵称时去除首尾空白，保留 1～20 个 Unicode 码点。注册密码和新密码至少 8 个字符且不超过 72 字节。
+
+修改昵称时向 `PATCH /api/v1/me` 提交 `{"nickname":"小樱"}`，无需传入用户 ID。重复提交同一有效昵称仍返回 204。成功后可调用 `GET /api/v1/me` 读取保存后的昵称。
 
 ## 账本与分类
 
@@ -64,10 +67,19 @@ Invoke-RestMethod -Method Post -Uri "$base/logout" -WebSession $session
 | PATCH | `/books/:id` | `name` | 204，重命名 |
 | DELETE | `/books/:id` | 无 | 204，删除空账本，至少保留一个 |
 | GET | `/categories` | 无 | 200，预设分类和当前用户的分类数组 |
+| POST | `/categories` | `name`、`type` | 201，返回新建的自定义分类 |
+| PATCH | `/categories/:id` | `name` | 204，仅修改分类名称，收支类型不变 |
+| DELETE | `/categories/:id` | 无 | 204，删除未被账单使用的自定义分类 |
 
 切换账本时由客户端选择账本 ID，后续请求使用该 ID。账本对象包含 `id`、`name`、`remark`。同一用户下账本名称不能重复，去除首尾空白后长度为 1～100 个字符。
 
 分类对象包含 `id`、`name`、`type`、`user_id`。预设分类的 `user_id` 为 `null`，自定义分类的值为当前用户 ID。创建账单时按收支类型选择返回的分类 ID，不能假定 ID 从 1 连续递增。
+
+例如，向 `POST /api/v1/categories` 提交 `{"name":"游戏","type":2}`，使用响应中的 ID 调用 `PATCH /api/v1/categories/:id` 并提交 `{"name":"娱乐"}`。所有者由登录会话确定。
+
+- 名称去除首尾空白后须有 1～100 个 Unicode 码点。创建时类型为 1 或 2。无效参数返回 400。
+- 同一收支类型内，名称与预设分类或当前用户其他分类重复时返回 409。不同用户的自定义分类可以同名。重复提交原名返回 204。
+- 修改或删除预设分类、他人分类或不存在的分类均返回 404。自己的分类只要被任一账本的账单引用，删除就会返回 409。
 
 ## 账单
 
@@ -88,7 +100,7 @@ Invoke-RestMethod -Method Post -Uri "$base/logout" -WebSession $session
 | `type`、`category_id` | 省略或传 0 表示该项不限 |
 | `start_date`、`end_date` | 起止日期均包含在内，可单独指定一端 |
 | `min_amount`、`max_amount` | 非负整数分，包含上下界 |
-| `keyword` | 仅匹配备注，`%` 和 `_` 按普通字符处理 |
+| `keyword` | 去除首尾空白后匹配备注或分类名称，`%`、`_` 和 `!` 按普通字符处理。空白关键词不启用搜索 |
 | `sort`、`order` | 按 `date` 或 `amount` 排序，方向为 `asc` 或 `desc`。默认日期降序，相同值按 ID 同方向排序 |
 
 ### 查询示例

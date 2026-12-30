@@ -20,6 +20,8 @@ import {
 } from "lucide-vue-next";
 import {
   api,
+  isDemo,
+  message,
   user,
   book,
   bills,
@@ -39,7 +41,8 @@ import Account from "./Account.vue";
 const pages = ["数据概览", "账单明细", "分类管理", "账本管理", "个人设置"];
 const page = ref(0),
   ready = ref(false),
-  failed = ref(false),
+  failed = ref(""),
+  busy = ref(false),
   menu = ref(false),
   monthly = ref(false),
   type = ref(2);
@@ -51,18 +54,26 @@ const modal = ref(""),
   ids = ref<number[]>([]),
   category = ref(0),
   picker = ref<HTMLInputElement>();
-onMounted(() => {
+async function start() {
+  failed.value = "";
   try {
-    init();
+    await init();
     ready.value = true;
-  } catch {
-    failed.value = true;
+  } catch (e) {
+    failed.value = isDemo
+      ? "本地数据读取失败，请检查浏览器存储权限"
+      : message(e);
   }
-});
+}
+onMounted(start);
 watch(
   () => user.value?.id,
   () => {
     page.value = 0;
+    close();
+    menu.value = monthly.value = false;
+    editing.value = undefined;
+    ids.value = [];
     month.value = iso().slice(0, 7);
   },
 );
@@ -93,6 +104,7 @@ function manage(id = 0, n = "", remove = false) {
   );
 }
 function batch(list: number[], remove = false) {
+  if (!isDemo && (!remove || list.length !== 1)) return;
   ids.value = list;
   if (!remove) {
     const rows = bills.value.filter((b) => list.includes(b.id));
@@ -103,18 +115,25 @@ function batch(list: number[], remove = false) {
   }
   show(remove ? "删除账单" : "批量修改分类");
 }
-function submit() {
-  const remove = modal.value.startsWith("删除"),
-    isBook = page.value === 3;
-  const ok =
-    page.value === 1
+async function submit() {
+  if (busy.value) return;
+  busy.value = true;
+  try {
+    const remove = modal.value.startsWith("删除"),
+      isBook = page.value === 3;
+    const ok = await (page.value === 1
       ? api.batch(ids.value, remove ? undefined : category.value)
       : remove
         ? api.remove(isBook, target.value)
-        : api.rename(isBook, target.value, name.value, type.value);
-  if (ok) {
-    close();
-    toast(remove ? "已删除" : "已保存");
+        : api.rename(isBook, target.value, name.value, type.value));
+    if (ok) {
+      close();
+      toast(remove ? "已删除" : "已保存");
+    }
+  } catch (e) {
+    toast(message(e));
+  } finally {
+    busy.value = false;
   }
 }
 function switchTo(id: number) {
@@ -127,7 +146,13 @@ function switchTo(id: number) {
 </script>
 <template>
   <div v-if="failed" class="empty">
-    本地数据读取失败，请检查浏览器存储权限或备份数据后重试。
+    <p role="alert">{{ failed }}</p>
+    <div class="flex justify-center items-center gap-4 mt-5">
+      <button class="primary" @click="start">重新连接</button>
+      <a class="link" :href="isDemo ? './' : '?demo=1'">{{
+        isDemo ? "返回在线版" : "打开本地演示"
+      }}</a>
+    </div>
   </div>
   <div v-else-if="!ready" class="empty">正在加载账本…</div>
   <div v-else-if="!user" class="grid place-items-center min-h-screen">
@@ -137,6 +162,7 @@ function switchTo(id: number) {
     <aside>
       <div class="flex items-center gap-3 text-[23px] font-bold px-3 mb-8">
         <span class="logo"><Layers :size="23" /></span>轻账
+        <a v-if="isDemo" class="link text-xs" href="./">演示中 · 返回在线版</a>
       </div>
       <div class="relative mb-7">
         <button class="btn w-full !justify-start !py-3" @click="menu = !menu">
@@ -151,8 +177,10 @@ function switchTo(id: number) {
             class="absolute top-full mt-1 w-full z-20 p-1 !shadow-lg max-h-80 overflow-auto"
           >
             <button class="nav" v-for="b in user.books" @click="switchTo(b.id)">
-              <span class="truncate">{{ b.name }}</span
-              ><Check v-if="b.id === book.id" :size="16" /></button
+              <span class="truncate">{{ b.name }}</span><Check
+                v-if="b.id === book.id"
+                :size="16"
+              /></button
             ><button class="nav" @click="go(3)">
               <BookOpen :size="17" />管理账本
             </button>
@@ -172,8 +200,8 @@ function switchTo(id: number) {
         @click="go(4)"
         title="个人设置"
       >
-        <span class="avatar">{{ user.nickname.slice(-1) }}</span
-        ><span class="text-left min-w-0"
+        <span class="avatar">{{ user.nickname.slice(-1) }}</span><span
+          class="text-left min-w-0"
           ><b class="block truncate">{{ user.nickname }}</b
           ><small class="block text-gray-500 truncate">{{
             user.email
@@ -254,7 +282,7 @@ function switchTo(id: number) {
         <section v-else-if="page === 3" class="p-6 grid gap-3">
           <div class="item" v-for="b in user.books">
             <BookMarked class="text-emerald-600" /><b>{{ b.name }}</b
-            ><span class="text-gray-500"
+            ><span v-if="isDemo" class="text-gray-500"
               >{{
                 user.bills.filter((x) => x.book_id === b.id).length
               }}
@@ -269,15 +297,20 @@ function switchTo(id: number) {
         <Account v-else />
       </div>
     </main>
-    <dialog ref="dialog" @cancel="close" @click.self="close">
+    <dialog
+      ref="dialog"
+      @cancel.prevent="!busy && close()"
+      @click.self="!busy && close()"
+    >
       <div class="p-7" v-if="modal">
         <div class="bar mb-6">
           <h2>{{ modal }}</h2>
-          <button @click="close"><X :size="20" /></button>
+          <button :disabled="busy" @click="close"><X :size="20" /></button>
         </div>
         <Entry
           v-if="['记一笔', '编辑账单'].includes(modal)"
           :bill="editing"
+          @busy="busy = $event"
           @close="close"
         />
         <form v-else class="grid gap-6" @submit.prevent="submit">
@@ -299,12 +332,14 @@ function switchTo(id: number) {
             required
             autofocus
             v-model="name"
-            :maxlength="page === 2 ? 6 : 16"
+            :maxlength="isDemo ? (page === 2 ? 6 : 16) : 100"
             placeholder="请输入名称"
           />
           <div class="flex justify-end gap-3">
-            <button type="button" class="btn" @click="close">取消</button
+            <button type="button" class="btn" :disabled="busy" @click="close">
+              取消</button
             ><button
+              :disabled="busy"
               class="primary"
               :class="{ '!bg-red-600': modal.startsWith('删除') }"
             >

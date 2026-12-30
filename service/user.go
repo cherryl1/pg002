@@ -10,6 +10,7 @@ import (
 	"pg002/repository"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
@@ -25,6 +26,7 @@ var (
 	ErrEmailExists        = errors.New("邮箱已注册")
 	ErrInvalidCredentials = errors.New("邮箱或密码错误")
 	ErrInvalidSession     = errors.New("无效的会话")
+	ErrInvalidNickname    = errors.New("昵称长度应为 1 到 20 个字符")
 )
 
 const SessionLifetime = 24 * time.Hour
@@ -34,9 +36,29 @@ func hashToken(token string) string {
 	return hex.EncodeToString(digest[:])
 }
 
+func normalizeNickname(nickname string) (string, error) {
+	nickname = strings.TrimSpace(nickname)
+	if nickname == "" || utf8.RuneCountInString(nickname) > 20 {
+		return "", ErrInvalidNickname
+	}
+	return nickname, nil
+}
+
+func (s *UserService) UpdateNickname(ctx context.Context, userID uint, nickname string) error {
+	name, err := normalizeNickname(nickname)
+	if err != nil {
+		return err
+	}
+	return s.users.UpdateNickname(ctx, userID, name)
+}
+
 func (s *UserService) Register(ctx context.Context, email, password, nickname string) (*model.User, error) {
+	nickname, err := normalizeNickname(nickname)
+	if err != nil {
+		return nil, err
+	}
 	email = strings.ToLower(email)
-	_, err := s.users.FindByEmail(ctx, email)
+	_, err = s.users.FindByEmail(ctx, email)
 	if err == nil {
 		return nil, ErrEmailExists
 	}
