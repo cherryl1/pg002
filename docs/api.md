@@ -2,7 +2,15 @@
 
 [返回项目首页](../README.md) · [路由定义](../router/router.go) · [数据库设计](database.md) · [前端联调](../web/README.md)
 
-本机业务接口前缀为 `http://127.0.0.1:8080/api/v1`。下表省略该前缀。健康检查单独使用 `GET /healthz`。
+下表省略业务接口前缀 `/api/v1`。按[快速启动](../README.md#快速启动)选择请求地址。
+
+| 请求方式 | 业务接口前缀 |
+| --- | --- |
+| 本机调试 Go | `http://127.0.0.1:8081/api/v1` |
+| Docker 运行 API | `http://127.0.0.1:8080/api/v1` |
+| Vue 开发页面 | 相对路径 `/api/v1`，由 Vite 转发到所选后端 |
+
+健康检查直接访问 Go 端口的 `GET /healthz`。未携带有效会话时，`GET /api/v1/me` 返回 401，页面据此显示登录入口。
 
 除注册和登录外，业务请求都需要携带登录响应设置的 `session` Cookie，有效期为 24 小时。该 Cookie 设置了 `HttpOnly`，路径为 `/api/v1`。浏览器通过 `GET /me` 恢复登录状态。登录和后续请求使用同一个主机名，避免混用 `localhost` 和 `127.0.0.1`。
 
@@ -10,10 +18,10 @@
 
 ## 首次记账示例
 
-启动后端后，在同一个 PowerShell 终端运行以下命令。每次执行会在开发库创建一个随机测试账号和一笔 12.50 元的支出。示例从接口读取账本与分类 ID，不依赖数据库初始编号。
+启动后端后，另开一个 PowerShell 终端，连续运行下方命令。使用 Docker 版 API 时，将第一行的端口改为 `8080`。每次执行会在开发库创建一个随机测试账号和一笔 12.50 元的支出。示例从接口读取账本与分类 ID，不依赖数据库初始编号。
 
 ```powershell
-$base = 'http://127.0.0.1:8080/api/v1'
+$base = 'http://127.0.0.1:8081/api/v1'
 $json = 'application/json'
 $credentials = @{
     email = "demo-$([guid]::NewGuid().ToString('N'))@example.com"
@@ -111,7 +119,7 @@ Invoke-RestMethod -Method Post -Uri "$base/logout" -WebSession $session
 GET /api/v1/books/21/bills?type=2&start_date=2024-02-01&end_date=2024-02-29&min_amount=1000&sort=amount&order=desc&page=1&page_size=10
 ```
 
-若只匹配一笔午餐支出，响应示例如下。
+若上述条件只匹配一笔午餐支出，响应示例如下。
 
 ```json
 {
@@ -133,6 +141,16 @@ GET /api/v1/books/21/bills?type=2&start_date=2024-02-01&end_date=2024-02-29&min_
 ```
 
 对同一筛选条件请求第 2 页时，`items` 为 `[]`，`total` 仍为 1。账本存在但没有匹配记录时返回 200 和 `total=0`。账本不存在或无权访问时返回 404。
+
+### 搜索特殊字符
+
+搜索原文 `50%_!` 时，页面直接输入原文。手写 URL 时将 `%` 编码为 `%25`，以下请求与页面输入等价。
+
+```http
+GET /api/v1/books/21/bills?keyword=50%25_%21
+```
+
+服务端在当前用户的指定账本内搜索备注和分类名，`total` 统计所有匹配记录。客户端无须添加 SQL 通配符或转义符。
 
 ## 统计
 

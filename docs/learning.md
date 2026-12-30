@@ -93,16 +93,58 @@
 - [服务层](../service/bill.go)按日历顺序生成时间点，从 map 中取对应聚合值。没有记录的日期使用零值。
 - 若整月只有示例中的午餐，月度结余为 `-1250` 分。按日趋势应有 29 项，前 28 项收支均为 0，最后一天支出 1250 分。
 
+## 6. 能用的分类为什么不能删
+
+用户 7 可以把午餐记到预设分类，也可以新建自己的「工作餐」。[服务层](../service/category.go)负责名称和类型校验，[仓储层](../repository/category.go)把归属条件写进查询和更新语句。
+
+| 操作 | 判断范围 | 结果 |
+| --- | --- | --- |
+| 列表和记账 | 当前用户的分类或 `user_id IS NULL` 的预设分类 | 预设对所有用户可见 |
+| 创建和改名 | 在可见分类中查找同名、同类型的记录，改名时排除自身 ID | 冲突返回 409。不同用户可分别创建「工作餐」 |
+| 改名和删除 | 写入条件同时限定 `user_id` 和分类 `id` | 预设、其他用户的分类和不存在的分类统一返回 404 |
+
+重名预查能给出明确提示。两个并发请求可能同时通过预查，最终由 [owner_category 唯一索引](database.md#关键索引)阻止同一用户写入重复分类。
+
+**自测**　删除「工作餐」时，为什么第一次查询用 `First`，第二次用 `Limit(1).Find`？
+
+<details>
+<summary>查看推演</summary>
+
+事务先用 `First` 找到并锁定用户自己的分类。查不到会返回 `gorm.ErrRecordNotFound`，应立即停止。接着按 `category_id` 查找任意一笔引用它的账单。`Find` 没有匹配结果时返回空切片和空错误，正好允许继续删除。找到一笔就足以返回 409，即使它在另一个账本。两次查询都可能因数据库故障返回错误，必须分别检查。
+
+</details>
+
+## 7. 搜索条件为什么要加括号
+
+用户 7 在账本 21 搜索「工作餐」。[账单列表查询](../repository/bill.go)只在关键词去除首尾空白后仍有内容时关联分类表，核心条件如下。
+
+```sql
+WHERE books.user_id = ? AND books.id = ?
+  AND (bills.remark LIKE ? ESCAPE '!' OR categories.name LIKE ? ESCAPE '!')
+```
+
+**自测**　如果去掉括号，用户 8 恰好也有「工作餐」分类，会发生什么？
+
+<details>
+<summary>查看推演</summary>
+
+SQL 中 `AND` 的优先级高于 `OR`。去掉括号后，只要分类名匹配，整条条件就可能成立，绕过前面的用户和账本限制。括号让两个匹配分支都受归属条件约束。筛选完成后，`Count` 和当页查询共用这些条件，避免总数和明细不一致。
+
+</details>
+
+参数绑定将输入作为值传入，但 `LIKE` 仍将 `%` 视为任意长度的字符串，将 `_` 视为一个字符。指定 `ESCAPE '!'` 后，原文 `50%_!` 转成 `50!%!_!!`，再在两端加 `%` 实现包含匹配。可对照 [HTTP 请求示例](api.md#搜索特殊字符)区分 URL 编码和 SQL 转义。
+
 ## 复现实验
 
 在项目根目录运行下列测试，无需 MySQL。
 
 ```powershell
 go test -count=1 -v -run 'TestUnauthenticated$' ./router
+go test -count=1 -v -run 'TestNormalizeNickname|TestCategoryWrites|TestCategoryNameQuery' ./service ./handler ./repository
 go test -count=1 -v -run 'TestBillListQuery|TestBillPageQueries|TestListBills' ./handler ./repository ./service
 go test -count=1 -v -run 'TestTrendStatistics|TestMonthlyStatistics|TestCategoryStatistics' ./handler ./service
 ```
 
-事务回滚、并发删除和跨页排序请用[独立 MySQL 测试环境](../README.md#独立-mysql-集成测试)复现。检查输出中的 `TestAuth`、`TestBookIsolation` 和 `TestBillAmountSortAcrossPages` 是否实际执行。
+事务回滚、并发删除和跨页排序请用[独立 MySQL 测试环境](../README.md#独立-mysql-集成测试)复现。检查 `TestAuth`、`TestBookIsolation`、`TestBillAmountSortAcrossPages`、`TestUpdateNicknameIsolation` 和 `TestCategoryWriteIsolation` 是否实际执行。关键词的 SQL 结构由 `TestBillPageQueries` 检查，特殊字符的实际匹配结果可按[浏览器验收步骤](../web/README.md#联调验收)核对。
 
 下一次练习可以从[批量操作](roadmap.md#v11-数据看板与批量管理)开始。先写出测试预期，再决定事务边界。若三个 ID 中有一个重复、一个属于他人，应该如何校验？怎样验证失败时没有任何账单被改动？
